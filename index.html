@@ -1,0 +1,1748 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BattleSimulater</title>
+<meta name="claude:search" content="A top-down 2D battle game. The player fights as one blue hero on foot or horseback, with a choice of weapon, shield, armour, helmet and mount in a fighter tab, and a troops tab that shows where every unit deploys and lets the player choose the weapons, shields, armour, helmets and horses of both armies, while commanding infantry, archers and cavalry against a red army of up to 5,000. Troops carry swords, maces, spears, halberds, axes, javelins, bows or crossbows. Directional blocking, stamina and flanking matter. Clean geometric soldiers on a pale field map, drawn with WebGL2. Similar to a tabletop war game or a top-down Mount and Blade.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap">
+<style>
+/* Layout: full-bleed field, HUD pinned to the edges, menu as a left-hand sheet so the battle stays visible. */
+:root {
+  --field: #d5dbd6; --ink: #1d2730; --muted: #51606b; --panel: #f4f6f3; --line: #b3bdb8;
+  --blue: #1f5fcf; --red: #cf3a2c; --gold: #e2a100;
+  --display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --body: "Barlow", "Helvetica Neue", sans-serif;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; overflow: hidden; background: var(--field); color: var(--ink); font: 500 15px/1.4 var(--body); }
+#gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+body.playing #gl { cursor: crosshair; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+kbd { font: 600 12px/1 var(--body); padding: 3px 6px; border: 1px solid var(--line); border-radius: 3px; background: #fff; color: var(--ink); white-space: nowrap; }
+.num { font-variant-numeric: tabular-nums; }
+[hidden] { display: none !important; }
+
+#hud { position: fixed; inset: 0; pointer-events: none; user-select: none; -webkit-user-select: none; }
+#hud button { pointer-events: auto; }
+body:not(.playing) #hud { visibility: hidden; }
+#score { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); width: min(520px, calc(100% - 280px)); min-width: 180px; display: flex; align-items: center; gap: 12px; font: 700 28px/1 var(--display); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 6px 12px; }
+#score .b { color: var(--blue); } #score .r { color: var(--red); }
+#bar { flex: 1; height: 10px; background: var(--red); border-radius: 2px; overflow: hidden; }
+#barBlue { height: 100%; width: 100%; background: var(--blue); transform-origin: left; }
+#perf { position: absolute; top: 16px; left: 16px; color: var(--muted); font-size: 13px; background: var(--panel); border-radius: 4px; padding: 3px 8px; }
+#pauseBtn { position: absolute; top: 12px; right: 16px; }
+.plain { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 6px 12px; }
+.plain:hover { background: #fff; }
+
+#hero { position: absolute; left: 16px; bottom: 16px; width: 220px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 10px 12px; display: grid; gap: 6px; font-size: 13px; }
+#hero .row { display: flex; justify-content: space-between; }
+.meter { height: 9px; background: #aab5b0; border-radius: 2px; overflow: hidden; }
+.meter i { display: block; height: 100%; transform-origin: left; }
+#hp { background: #2f8a4c; } #st { background: var(--gold); }
+#st.low { background: #a0541d; }
+
+#cmd { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: grid; gap: 6px; justify-items: center; }
+#divs, #orders { display: flex; gap: 6px; }
+#divs button { display: grid; grid-template-columns: auto auto; gap: 0 8px; text-align: left; background: var(--panel); border: 2px solid var(--line); border-radius: 4px; padding: 5px 10px; min-width: 122px; opacity: .72; }
+#divs button.on { border-color: var(--blue); opacity: 1; }
+#divs b { font: 700 18px/1.1 var(--display); } #divs .n { text-align: right; }
+#divs small { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+#orders button { padding: 5px 9px; font-size: 13px; white-space: nowrap; }
+#map { position: absolute; right: 16px; bottom: 16px; width: 200px; border: 1px solid var(--line); background: #e8ece8; }
+.tag { position: absolute; left: 0; top: 0; font: 700 15px/1 var(--display); background: var(--blue); color: #fff; padding: 3px 7px; border-radius: 2px; opacity: .85; }
+#ping { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+#ping::after { content: ""; position: absolute; left: -22px; top: -22px; width: 44px; height: 44px; border: 3px solid var(--blue); border-radius: 50%; opacity: 0; }
+#ping.pulse::after { animation: ping .7s ease-out; }
+@keyframes ping { from { transform: scale(1.5); opacity: 1; } to { transform: scale(.3); opacity: 0; } }
+#msg { position: absolute; top: 64px; left: 50%; transform: translateX(-50%); font: 700 24px/1.2 var(--display); text-align: center; text-wrap: balance; background: var(--panel); border-radius: 4px; padding: 6px 14px; }
+#msg:empty { display: none; }
+
+#menu { position: fixed; left: 0; top: 0; bottom: 0; width: min(430px, 100%); padding: 32px; background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; display: flex; flex-direction: column; gap: 20px; }
+#menu h1 { font: 700 52px/.95 var(--display); margin: 0; }
+#menu p { margin: 0; color: var(--muted); text-wrap: pretty; }
+#sizes label { display: grid; grid-template-columns: 1fr auto; font-weight: 600; font-size: 14px; align-items: end; }
+#sizes input { grid-column: 1 / -1; width: 100%; margin: 6px 0 0; }
+#menu input { accent-color: var(--ink); }
+#menu #blueN { accent-color: var(--blue); } #menu #redN { accent-color: var(--red); }
+#sizes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 20px; }
+#menu section { display: grid; gap: 18px; }
+#tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--line); }
+#tabs button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 6px 0 8px; font-weight: 600; color: var(--muted); }
+#tabs button:hover { color: var(--ink); }
+#tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--blue); }
+#preview { width: 100%; height: 170px; display: block; border: 1px solid var(--line); border-radius: 4px; }
+#stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 16px; margin: 0; }
+#stats dt { font-size: 13px; color: var(--muted); } #stats dd { margin: 0; font: 700 21px/1.1 var(--display); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; background: #fff; border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px; font-size: 14px; font-weight: 500; }
+.chip:hover { border-color: var(--ink); }
+.chip[aria-pressed="true"], .pick input:checked + .chip { background: var(--ink); border-color: var(--ink); color: #fff; }
+.chip i { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--line); }
+.pick { position: relative; cursor: pointer; } .pick input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.pick input:focus-visible + .chip { outline: 3px solid var(--gold); outline-offset: 2px; }
+.pick input:disabled + .chip { opacity: .45; border-color: var(--line); } .pick input:disabled { cursor: not-allowed; }
+#slots { display: grid; gap: 16px; border-top: 1px solid var(--line); padding-top: 16px; }
+#slots fieldset { border: 0; margin: 0; padding: 0; min-width: 0; } #slots legend { padding: 0 0 6px; font-weight: 600; }
+#slots p { font-size: 13px; margin-top: 6px; } #slots p:empty { display: none; }
+#gearNote { font-size: 14px; }
+#reticle { position: absolute; left: 0; top: 0; }
+#reticle::after { content: ""; position: absolute; left: -11px; top: -11px; width: 22px; height: 22px; border: 2px solid var(--ink); border-radius: 50%; box-shadow: 0 0 0 1.5px #fff, inset 0 0 0 1.5px #fff; }
+#menuBtns { display: flex; gap: 10px; }
+.go { background: var(--ink); color: #fff; border: 0; border-radius: 4px; padding: 12px 22px; font: 700 21px/1 var(--display); }
+.go:hover { background: #33424f; }
+#keys { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; align-items: baseline; margin: 0; font-size: 14px; }
+#menu.wide { width: min(620px, 100%); }
+#menu h2, #units h3 { font: 700 24px/1.1 var(--display); margin: 0; }
+#plan { width: 100%; height: 230px; display: block; border: 1px solid var(--line); border-radius: 4px; background: #e8ece8; }
+#units article { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 6px 18px; padding: 18px 0; border-top: 1px solid var(--line); }
+#units canvas { width: 132px; height: 132px; border: 1px solid var(--line); border-radius: 4px; }
+#units .info { display: grid; gap: 10px; align-content: start; }
+#units header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 14px; }
+#units header span { font-weight: 600; font-size: 14px; } #units .b { color: var(--blue); } #units .r { color: var(--red); }
+#units p { font-size: 14px; }
+#units dl { margin: 0; font-size: 14px; }
+#units .kit { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px 10px; }
+#units label { font-size: 13px; font-weight: 600; min-width: 0; }
+#units select { display: block; width: 100%; margin-top: 3px; padding: 6px 4px; font: 500 14px var(--body); color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 4px; }
+#units select:disabled { opacity: .5; } #units .mix, #kitNote { font-size: 13px; } #units .mix:empty, #kitNote:empty { display: none; }
+#units dd { margin: 0; }
+#units .nums { display: flex; flex-wrap: wrap; gap: 6px 20px; } #units .nums dt { font-size: 13px; color: var(--muted); } #units .nums dd { font: 700 19px/1.1 var(--display); }
+#keys dt { display: flex; gap: 4px; flex-wrap: wrap; } #keys dd { margin: 0; }
+@media (max-width: 1180px) {
+  #map { width: 120px; bottom: 170px; } #hero { width: 160px; bottom: 170px; }
+  #orders { flex-wrap: wrap; justify-content: center; } #cmd { width: calc(100% - 32px); }
+  #divs { flex-wrap: wrap; justify-content: center; } #divs button { min-width: 0; } #perf { top: 52px; }
+}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div id="hud">
+  <div id="tags"></div><div id="reticle" hidden></div><div id="ping"></div>
+  <div id="perf" class="num"></div>
+  <div id="score" class="num"><span class="b" id="nBlue">0</span><div id="bar"><div id="barBlue"></div></div><span class="r" id="nRed">0</span></div>
+  <button class="plain" id="pauseBtn">Pause</button>
+  <div id="msg" role="status"></div>
+  <div id="hero">
+    <div class="row"><span>Health</span><span class="num" id="kills">0 kills</span></div>
+    <div class="meter"><i id="hp"></i></div>
+    <span>Stamina</span>
+    <div class="meter"><i id="st"></i></div>
+    <span id="ammo" class="num" hidden></span>
+  </div>
+  <div id="cmd"><div id="divs"></div><div id="orders"></div></div>
+  <canvas id="map"></canvas>
+</div>
+
+<div id="menu">
+  <h1 id="title">BattleSimulater</h1>
+  <p id="blurb">Fight as a swordsman, archer or rider and command the blue army. Shields only stop what comes from the front, so hit them from the side, and keep your spears between the horses and your archers.</p>
+  <div id="menuBtns">
+    <button class="go" id="resumeBtn" hidden>Resume</button>
+    <button class="go" id="startBtn">Start battle</button>
+  </div>
+  <div id="tabs" role="tablist" aria-label="Menu">
+    <button role="tab" id="btnBattle" aria-controls="tabBattle" aria-selected="true">Armies</button>
+    <button role="tab" id="btnTroops" aria-controls="tabTroops" aria-selected="false" tabindex="-1">Troops</button>
+    <button role="tab" id="btnFighter" aria-controls="tabFighter" aria-selected="false" tabindex="-1">Your fighter</button>
+    <button role="tab" id="btnControls" aria-controls="tabControls" aria-selected="false" tabindex="-1">Controls</button>
+  </div>
+  <section id="tabBattle" role="tabpanel" aria-labelledby="btnBattle">
+  <div id="sizes">
+  <label for="blueN">Blue army <span class="num" id="blueOut"></span><input id="blueN" type="range" min="50" max="5000" step="50" value="1000"></label>
+  <label for="redN">Red army <span class="num" id="redOut"></span><input id="redN" type="range" min="50" max="5000" step="50" value="1000"></label>
+  <label for="archN">Archers in each army <span class="num" id="archOut"></span><input id="archN" type="range" min="0" max="40" step="5" value="20"></label>
+  <label for="cavN">Cavalry in each army <span class="num" id="cavOut"></span><input id="cavN" type="range" min="0" max="30" step="3" value="12"></label>
+  </div>
+  </section>
+
+  <section id="tabTroops" role="tabpanel" aria-labelledby="btnTroops" hidden>
+    <div><h2 id="planTitle"></h2><p id="planNote"></p></div>
+    <canvas id="plan" role="img" aria-label="Map of where both armies stand"></canvas>
+    <div id="planPick" class="chips" role="group" aria-label="Highlight on the map"></div>
+    <div><h2>Equipment</h2><p>Choose what each unit wears, from the same armoury as your own fighter. Mixed means every soldier draws something different.</p></div>
+    <p id="kitLater" hidden>Changes here are handed out at the start of a new battle.</p>
+    <div class="chips"><button class="chip" id="blueKit">Blue army</button><button class="chip" id="redKit">Red army</button><button class="chip" id="copyKit"></button><button class="chip" id="resetKit">Reset to mixed</button></div>
+    <p id="kitNote" role="status"></p>
+    <div id="units"></div>
+  </section>
+
+  <section id="tabFighter" role="tabpanel" aria-labelledby="btnFighter" hidden>
+    <canvas id="preview" role="img" aria-label="Your fighter seen from above"></canvas>
+    <p id="gearNote" hidden>Your current soldier keeps what they have. Changes are worn by the next soldier you take over, or in a new battle.</p>
+    <dl id="stats"></dl>
+    <div id="presets" class="chips" role="group" aria-label="Ready-made fighters"></div>
+    <div id="slots"></div>
+  </section>
+
+  <section id="tabControls" role="tabpanel" aria-labelledby="btnControls" hidden>
+  <dl id="keys">
+    <dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move. The mouse aims.</dd>
+    <dt><kbd>Left click</kbd></dt><dd>Attack. Hold to repeat. Anything you shoot or throw lands on the ring at the cursor.</dd>
+    <dt><kbd>Right click</kbd><kbd>Space</kbd></dt><dd>Block. Each blocked hit costs stamina; at zero your guard breaks.</dd>
+    <dt><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></dt><dd>Select left, centre or right infantry. Shift adds.</dd>
+    <dt><kbd>4</kbd><kbd>5</kbd><kbd>6</kbd></dt><dd>Select archers, cavalry or everyone</dd>
+    <dt><kbd>Q</kbd></dt><dd>Charge</dd>
+    <dt><kbd>E</kbd></dt><dd>Hold position</dd>
+    <dt><kbd>R</kbd></dt><dd>Follow you</dd>
+    <dt><kbd>F</kbd></dt><dd>Form up at the cursor</dd>
+    <dt><kbd>C</kbd></dt><dd>Shield wall</dd>
+    <dt><kbd>Scroll</kbd></dt><dd>Zoom, out to the whole field</dd>
+    <dt><kbd>Esc</kbd></dt><dd>Pause</dd>
+  </dl>
+  </section>
+</div>
+
+<!-- Simulation: no DOM access, so it can also be run on its own in Node. -->
+<script id="sim">
+"use strict";
+const IDLE = 0, WINDUP = 1, STRIKE = 2, RECOVER = 3, BLOCK = 4, STAGGER = 5, SHOOT = 8; // 6 and 7 are used by the renderer
+const CHARGE = 0, HOLD = 1, FOLLOW = 2, MOVE = 3, WALL = 4;
+const BLUE = 0, RED = 1;
+const ARMS = 0, SPEAR = 1, THROW = 2, ARCHER = 3, CAV = 4; // units; what a soldier can do depends on the equipment, not on the unit
+const MELEE = 0, ARROW = 1, JAVELIN = 2, BOLT = 3, HATCHET = 4, IMPACT = 5;
+const ND = 5, ALL = 31; // divisions per army: left, centre, right, archers, cavalry
+const EV_HIT = 0, EV_BLOCK = 1, EV_BREAK = 2, EV_DEATH = 3;
+
+// Missiles: dmg is the minimum and vary the random extra, before armour. pierce is the share of armour ignored,
+// weight how much a block costs, speed and scatter how troops shoot them.
+const MISSILES = {
+  [ARROW]:   { dmg: 26, vary: 14, pierce: 0,   kick: 12, weight: 0.35, speed: 260, scatter: 0.045 },
+  [JAVELIN]: { dmg: 46, vary: 22, pierce: 0.2, kick: 38, weight: 0.8,  speed: 220, scatter: 0.045 },
+  [BOLT]:    { dmg: 46, vary: 18, pierce: 0.6, kick: 30, weight: 0.7,  speed: 330, scatter: 0.035 },
+  [HATCHET]: { dmg: 42, vary: 20, pierce: 0,   kick: 45, weight: 1.1,  speed: 200, scatter: 0.05 }
+};
+
+const CFG = {
+  radius: 5, heroRadius: 6.2, cell: 13, coarse: 80, spacing: 13, sight: 62,
+  shy: 26,             // missile troops switch to blades inside this distance
+  heroHp: 750, stamina: 100, strike: 0.12, stagger: 0.8,
+  attackCost: 14, blockCost: 24,
+  regen: 15, blockRegen: 4,
+  solves: 4,           // passes over the contacts per step; more keeps dense crowds firmer
+  braced: 0.64,        // damage taken from the front by soldiers standing in formation
+  blockCos: 0.4,       // shield covers ~66 degrees either side of facing
+  frontageFactor: 2    // formations are about twice as wide as they are deep
+};
+
+// Equipment, shared by the player and every soldier. The interface lists these in order, and buildGear turns a choice into
+// combat numbers. Weapon numbers are the player's; troop is the share of the damage an ordinary soldier deals with it.
+// arc is the cosine of the attack half-angle. pierce is the share of the victim's armour and helmet it ignores.
+const GEAR = {
+  weapon: {
+    sword:    { name: "Sword",     note: "Quick, and cuts up to four enemies per swing.", dmg: 54, vary: 34, reach: 23, arc: 0.55, hits: 4, windup: 0.16, recover: 0.18, cost: 9, troop: 0.48 },
+    mace:     { name: "Mace",      note: "Short, but it ignores most of the enemy's armour.", dmg: 50, vary: 26, reach: 22, arc: 0.55, hits: 3, windup: 0.18, recover: 0.21, cost: 10, pierce: 0.65, troop: 0.45 },
+    spear:    { name: "Spear",     note: "Long reach, double damage to riders, and stops a horse that charges you head on.", dmg: 56, vary: 30, reach: 33, arc: 0.88, hits: 2, windup: 0.19, recover: 0.22, cost: 9, antiHorse: 2, troop: 0.4 },
+    halberd:  { name: "Halberd",   note: "Sweeps at spear length and stops horses. Slow, and needs both hands.", dmg: 66, vary: 32, reach: 31, arc: 0.5, hits: 4, windup: 0.29, recover: 0.32, cost: 14, antiHorse: 1.6, pierce: 0.25, twoHanded: true, troop: 0.47 },
+    axe:      { name: "Great axe", note: "Slow and heavy, with a very wide swing. Needs both hands, so no shield.", dmg: 86, vary: 42, reach: 26, arc: 0.2, hits: 6, windup: 0.32, recover: 0.34, cost: 16, pierce: 0.15, twoHanded: true, troop: 0.42 },
+    javelin:  { name: "Javelins",  note: "Heavy throws that land at the cursor. You draw a short sword up close.", type: JAVELIN, ammo: 12, range: 170, draw: 0.35, rest: 0.18, speed: 250, power: 1.8, drill: { ammo: 4, range: 100, draw: 0.5, rest: 0.9, vary: 1.4 } },
+    hatchet:  { name: "Throwing axes", note: "Shorter range than javelins but faster, and hard on shields. You draw a short sword up close.", type: HATCHET, ammo: 16, range: 120, draw: 0.22, rest: 0.14, speed: 230, power: 1.8, drill: { ammo: 3, range: 80, draw: 0.4, rest: 0.8, vary: 1.2 } },
+    bow:      { name: "Bow",       note: "Arrows that land at the cursor, over your own line. Needs both hands. You draw a dagger up close.", type: ARROW, long: true, ammo: 60, range: 430, draw: 0.42, rest: 0.18, speed: 340, power: 2.3, twoHanded: true, drill: { ammo: 30, range: 330, draw: 0.9, rest: 0.8, vary: 1.1 } },
+    crossbow: { name: "Crossbow",  note: "Punches through armour but takes long to reload. Needs both hands. You draw a dagger up close.", type: BOLT, long: true, ammo: 30, range: 380, draw: 0.95, rest: 0.25, speed: 430, power: 2.6, twoHanded: true, drill: { ammo: 18, range: 290, draw: 1.3, rest: 1.9, vary: 1.3 } }
+  },
+  shield: {
+    none:    { name: "No shield",    note: "You can parry blades from straight ahead, but not missiles.", cos: 0.75, cost: 18, speed: 1.05 },
+    buckler: { name: "Buckler",      note: "Light and quick. It stops blades, but not missiles or horses.", cos: 0.5, cost: 12, speed: 1.03, bladesOnly: true },
+    round:   { name: "Round shield", note: "Covers your front against blades and missiles.", cos: 0.4, cost: 11, speed: 1 },
+    kite:    { name: "Kite shield",  note: "More cover than a round shield, for a little weight.", cos: 0.22, cost: 9, speed: 0.96 },
+    tower:   { name: "Tower shield", note: "Covers your sides too and tires you less, but it is heavy.", cos: 0.05, cost: 7, speed: 0.9 }
+  },
+  armour: {
+    cloth:   { name: "Padded cloth", note: "Light. Faster on foot, and stamina returns sooner.", taken: 0.95, speed: 1.1, regen: 1.2 },
+    leather: { name: "Leather",      note: "Some protection, and still quick.", taken: 0.84, speed: 1.05, regen: 1.1 },
+    mail:    { name: "Mail",         note: "Balanced protection and weight.", taken: 0.72, speed: 1, regen: 1 },
+    scale:   { name: "Scale",        note: "Tougher than mail and a little slower.", taken: 0.62, speed: 0.94, regen: 0.9 },
+    plate:   { name: "Plate",        note: "Halves most damage. Slower, and stamina returns later.", taken: 0.5, speed: 0.87, regen: 0.8 }
+  },
+  helmet: {
+    bare:   { name: "Bareheaded",   note: "Nothing to weigh you down. Stamina returns 10% faster.", melee: 1, missile: 1, regen: 1.1 },
+    hood:   { name: "Padded hood",  note: "Takes 6% off all damage and weighs almost nothing.", melee: 0.94, missile: 0.94, regen: 1.05 },
+    nasal:  { name: "Nasal helm",   note: "Takes 10% off melee damage and 15% off missiles.", melee: 0.9, missile: 0.85, regen: 1 },
+    kettle: { name: "Kettle hat",   note: "The wide brim takes 40% off missile damage.", melee: 0.97, missile: 0.6, regen: 1 },
+    sallet: { name: "Sallet",       note: "Takes 14% off melee damage and 25% off missiles.", melee: 0.86, missile: 0.75, regen: 0.95 },
+    great:  { name: "Great helm",   note: "The best against blades: 22% off melee damage, 15% off missiles.", melee: 0.78, missile: 0.85, regen: 0.9 }
+  },
+  mount: {
+    foot:     { name: "On foot",  note: "Nimble, and fits into the line.", speed: 78, hp: 0, impact: 0 },
+    courser:  { name: "Courser",  note: "The fastest horse. Ride into enemies at speed to trample them.", speed: 165, hp: 100, impact: 1.3, mass: 5 },
+    warhorse: { name: "Warhorse", note: "Slower and tougher, with a crushing charge. Beware of spears.", speed: 138, hp: 240, impact: 2.1, mass: 7 },
+    barded:   { name: "Armoured horse", note: "Clad in steel. The toughest mount, and the slowest.", speed: 118, hp: 400, impact: 2, mass: 8 }
+  },
+  crest: {
+    gold: { name: "Gold", css: "#eda80d" }, white: { name: "White", css: "#ffffff" }, green: { name: "Green", css: "#2f9e5b" },
+    violet: { name: "Violet", css: "#8a4fc4" }, orange: { name: "Orange", css: "#e8711a" }, rose: { name: "Rose", css: "#e06a9b" }, black: { name: "Black", css: "#1d2730" }
+  }
+};
+const DEFAULT_LOADOUT = { weapon: "sword", shield: "round", armour: "mail", helmet: "bare", mount: "foot", crest: "gold" };
+const SIDEARM = { dmg: 38, vary: 22, reach: 20, arc: 0.55, hits: 2, windup: 0.14, recover: 0.18, cost: 8 };
+const SHORT_SWORD = { ...SIDEARM, dmg: 42, vary: 26, reach: 22.5, windup: 0.16, troop: 0.48 }, DAGGER = { ...SIDEARM, dmg: 28, vary: 20, reach: 19, windup: 0.16, troop: 0.48 };
+
+// Units. issue lists what the quartermaster hands out when a slot is left mixed; repeats make an item more common.
+const UNITS = [
+  { name: "Men-at-arms", hp: 100, role: "The core of the line, behind the spears. Steady all round.",
+    issue: { weapon: ["sword", "sword", "sword", "mace", "axe"], shield: ["round", "kite", "round"], armour: ["mail", "leather", "scale", "mail", "plate"], helmet: ["nasal", "kettle", "sallet", "great"], mount: ["foot"] } },
+  { name: "Spearmen", hp: 100, role: "Front rank. They outreach swords and stop a horse that comes head on.",
+    issue: { weapon: ["spear", "spear", "spear", "halberd"], shield: ["round", "tower", "kite"], armour: ["mail", "leather", "cloth", "scale"], helmet: ["kettle", "nasal", "hood"], mount: ["foot"] } },
+  { name: "Skirmishers", hp: 90, role: "Rear ranks. They throw at close range, then draw swords.",
+    issue: { weapon: ["javelin", "javelin", "hatchet"], shield: ["buckler", "round"], armour: ["leather", "cloth"], helmet: ["hood", "bare", "nasal"], mount: ["foot"] } },
+  { name: "Archers", hp: 70, role: "Behind the infantry, shooting over it. Weak up close.",
+    issue: { weapon: ["bow", "bow", "bow", "crossbow"], shield: ["none"], armour: ["cloth", "leather"], helmet: ["hood", "bare", "kettle"], mount: ["foot"] } },
+  { name: "Cavalry", hp: 100, role: "On one wing. Hits hardest at full gallop into a side, a back or archers. Keep it away from spears.",
+    issue: { weapon: ["sword", "sword", "spear", "mace"], shield: ["kite", "round"], armour: ["mail", "scale", "plate"], helmet: ["nasal", "great", "sallet"], mount: ["courser", "warhorse", "warhorse", "barded"] } }
+];
+const KIT_SLOTS = ["weapon", "shield", "armour", "helmet", "mount"];
+// The equipment of soldier number n of a unit. Both armies draw the same sequence, so equal choices give equal armies.
+function pickKit(unit, choice, n) {
+  const pick = {};
+  KIT_SLOTS.forEach((slot, k) => {
+    const pool = UNITS[unit].issue[slot], fixed = choice?.[slot];
+    let h = Math.imul(n + 1, 0x9E3779B1) ^ Math.imul(k + 1, 0x85EBCA6B); h = Math.imul(h ^ (h >>> 15), 0x2C1B3C6D); h = (h ^ (h >>> 13)) >>> 0;
+    pick[slot] = GEAR[slot][fixed] ? fixed : pool[h % pool.length];
+  });
+  return pick;
+}
+
+// Turns a choice of equipment into combat numbers: for the player, or for a soldier when a unit number is given.
+function buildGear(choice, unit = -1) {
+  const pick = {}, item = {}, at = {};
+  for (const slot in GEAR) { pick[slot] = GEAR[slot][choice?.[slot]] ? choice[slot] : DEFAULT_LOADOUT[slot]; }
+  if (GEAR.weapon[pick.weapon].twoHanded) pick.shield = "none";
+  for (const slot in GEAR) { item[slot] = GEAR[slot][pick[slot]]; at[slot] = Object.keys(GEAR[slot]).indexOf(pick[slot]); }
+  const { weapon, shield, armour, helmet, mount } = item, mounted = pick.mount !== "foot", troop = unit >= 0;
+  let melee = !weapon.type ? weapon : !troop ? SIDEARM : weapon.long ? DAGGER : SHORT_SWORD;
+  // Every field is filled in, always in the same order: the simulation reads these for thousands of soldiers a step.
+  const { dmg, vary, reach, arc, hits, windup, recover, cost, antiHorse = 0, pierce = 0 } = melee, share = troop ? melee.troop : 1;
+  melee = troop ? { dmg: dmg * share, vary: vary * share, reach: reach * 0.79 + (mounted ? 5 : 0), arc: arc - (mounted ? 0.25 : 0), hits: 1, windup: windup * 1.9, recover: recover * 1.9, cost: CFG.attackCost, antiHorse, pierce }
+    : { dmg, vary, reach, arc, hits, windup, recover, cost, antiHorse, pierce };
+  const shots = !weapon.type ? null : troop ? weapon.drill : weapon;
+  const bits = 1024 * at.armour + 8192 * at.helmet + 65536 * at.shield + 4194304 * at.mount + (troop ? 0 : 32 + 524288 * at.crest);
+  return {
+    pick, weapon, mounted, melee, engage: melee.reach * 0.915,
+    ranged: shots && { type: weapon.type, long: !!weapon.long, ammo: shots.ammo, range: shots.range, draw: shots.draw, rest: shots.rest, vary: troop ? shots.vary : 0, speed: weapon.speed, power: weapon.power },
+    hp: troop ? UNITS[unit].hp + mount.hp * 0.25 : CFG.heroHp + mount.hp,
+    impact: mount.impact * (troop ? 50 : 72),
+    speed: (mounted ? 1 + (armour.speed * shield.speed - 1) * 0.4 : armour.speed * shield.speed) * mount.speed * (!troop ? 1 : mounted ? 0.82 : 0.59),
+    regen: armour.regen * helmet.regen,
+    hasShield: pick.shield !== "none", stopsMissiles: pick.shield !== "none" && !shield.bladesOnly, blockCos: shield.cos, blockCost: shield.cost * (troop ? CFG.blockCost / 11 : 1),
+    vsMelee: armour.taken * helmet.melee, vsMissile: armour.taken * helmet.missile,
+    mass: troop ? mount.mass || 1 : mounted ? 16 : 5.7, rad: troop ? (mounted ? 4.6 : CFG.radius) : mounted ? 5.7 : CFG.heroRadius, half: !mounted ? 0 : troop ? 6.5 : 8,
+    code: bits + 64 * at.weapon, spent: bits + (weapon.type && !weapon.long ? 0 : 64 * at.weapon) // how it is drawn, and once out of missiles
+  };
+}
+
+function createSim(nBlue, nRed, opts = {}) {
+  let seed = (opts.seed ?? 1) >>> 0;
+  const rnd = () => {
+    seed = (seed + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const N = nBlue + nRed;
+  const F = () => new Float32Array(N), U = () => new Uint8Array(N);
+  const x = F(), y = F(), px = F(), py = F(), vx = F(), vy = F(), ang = F(), hp = F(), stam = F();
+  const timer = F(), dur = F(), cd = F(), flash = F(), slotX = F(), slotY = F(), pushX = F(), pushY = F(), lastHit = F();
+  // A body is a circle of radius rad, or for horses a capsule: that circle swept half units either way along (headX, headY).
+  const half = F(), headX = F(), headY = F(), invMass = F(), startX = F(), startY = F();
+  const maxHp = F(), rad = F(), mass = F(), rideOut = F(), rideX = F(), rideY = F(), pinned = F(), bump = F();
+  const kit = new Array(N), kind = U(), ammo = U(), aim = new Int32Array(N).fill(-1);
+  const M = { n: 0, x: F2(N + 64), y: F2(N + 64), vx: F2(N + 64), vy: F2(N + 64), life: F2(N + 64), dur: F2(N + 64), type: new Uint8Array(N + 64), team: new Uint8Array(N + 64), own: new Uint8Array(N + 64) }; // own: loosed by the player
+  const team = U(), div = U(), state = U(), alive = U();
+  const target = new Int32Array(N).fill(-1), cellOf = new Int32Array(N);
+  const live = new Int32Array(N);
+  let nLive = 0, tick = 0, time = 0;
+
+  const comp = [nBlue, nRed].map(n => {
+    const archers = Math.round(n * (opts.archers ?? 0.2)), cavalry = Math.round(n * (opts.cavalry ?? 0.12));
+    return { archers, cavalry, infantry: n - archers - cavalry };
+  });
+  // Divisions with horses in them stand further apart. Indexed like divs.
+  const choices = opts.kits ?? [], rides = [];
+  for (let d = 0; d < 2 * ND; d++) {
+    const k = d % ND, has = u => { const c = choices[(d / ND) | 0]?.[u]?.mount; return GEAR.mount[c] ? c !== "foot" : u === CAV; };
+    rides.push(k > 2 ? has(k) : has(ARMS) || has(SPEAR) || has(THROW));
+  }
+  const widest = Math.max(...comp.map((c, t) => frontOf(0, c.infantry / 3) * spacingOf(t * ND) * 3 + 52 + 2 * (c.cavalry ? frontOf(4, c.cavalry) * spacingOf(t * ND + 4) + 26 : 0)));
+  // Whole coarse cells on both axes, so the path grid looks the same from either side of the field.
+  const snap = v => Math.ceil(v / (2 * CFG.coarse)) * 2 * CFG.coarse;
+  const H = snap(Math.max(800, widest + 160));
+  const W = snap(H * 1.6);
+
+  const gw = Math.ceil(W / CFG.cell) + 1, gh = Math.ceil(H / CFG.cell) + 1;
+  const cellStart = new Int32Array(gw * gh + 1), cellFill = new Int32Array(gw * gh), items = new Int32Array(N);
+  const cw = Math.ceil(W / CFG.coarse) + 1, ch = Math.ceil(H / CFG.coarse) + 1, cn = cw * ch;
+  const cCount = [new Float32Array(cn), new Float32Array(cn)];
+  const cX = [new Float32Array(cn), new Float32Array(cn)], cY = [new Float32Array(cn), new Float32Array(cn)];
+  // goal[t]: for each coarse cell, the coarse cell holding the nearest enemies of team t.
+  const goal = [new Int32Array(cn), new Int32Array(cn)];
+
+  const divs = [];
+  for (let d = 0; d < 2 * ND; d++) divs.push({ team: d < ND ? BLUE : RED, order: HOLD, ax: 0, ay: 0, ox: 0, oy: 0, fx: d < ND ? 1 : -1, fy: 0, cx: 0, cy: 0, n: 0, ride: 0, rx: 0, ry: 0 });
+
+  const EV_MAX = 1024;
+  const S = {
+    N, W, H, x, y, px, py, ang, hp, stam, timer, dur, flash, team, div, state, alive, live, divs, target, kind, kit, ammo, maxHp, rad, missiles: M,
+    count: [nBlue, nRed], evN: 0, evType: new Uint8Array(EV_MAX), evX: F2(EV_MAX), evY: F2(EV_MAX), evT: new Uint8Array(EV_MAX),
+    dead: [], hero: -1, heroKills: 0, heroTimer: 0, heroX: 0, heroY: 0, promotions: 0,
+    input: { mx: 0, my: 0, aim: 0, tx: 0, ty: 0, attack: false, block: false },
+    loadout: opts.loadout, gear: buildGear(opts.loadout), heroRide: 0, // a new loadout is put on with the next soldier
+    landing,
+    get nLive() { return nLive; }, get time() { return time; },
+    step, command
+  };
+  function F2(n) { return new Float32Array(n); }
+  function emit(type, ex, ey, t) {
+    if (S.evN >= EV_MAX) return;
+    const k = S.evN++; S.evType[k] = type; S.evX[k] = ex; S.evY[k] = ey; S.evT[k] = t;
+  }
+
+  // ---------- setup ----------
+  function spacingOf(d) { return rides[d] ? 16 : CFG.spacing; }  // side by side
+  function depthOf(d) { return rides[d] ? 27 : CFG.spacing; }     // front to back
+  function frontOf(k, n) { return Math.max(1, Math.ceil(Math.sqrt(n * (k === 3 ? 4 : CFG.frontageFactor)))); }
+
+  const RANK = [1, 0, 2, 0, 0]; // by unit: lower stands further forward
+  const armoury = new Map(), issued = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]; // soldiers with the same equipment share one entry
+  function equip(i) {
+    const k = kind[i], pick = pickKit(k, choices[team[i]]?.[k], issued[team[i]][k]++), key = k + Object.values(pick).join();
+    let K = armoury.get(key); if (!K) armoury.set(key, K = buildGear(pick, k));
+    kit[i] = K; hp[i] = maxHp[i] = K.hp; rad[i] = K.rad; half[i] = K.half; mass[i] = K.mass; ammo[i] = K.ranged ? K.ranged.ammo : 0;
+  }
+  (function spawn() {
+    // Teams are interleaved by index so that update order favours neither side.
+    const left = [nBlue, nRed], placed = [0, 0], inf = [0, 0];
+    for (let i = 0; i < N; i++) {
+      let t = i & 1; if (left[t] === 0) t = 1 - t;
+      left[t]--;
+      const j = placed[t]++;
+      let k, d;
+      if (j < comp[t].archers) { k = ARCHER; d = 3; }
+      else if (j < comp[t].archers + comp[t].cavalry) { k = CAV; d = 4; }
+      else { const c = inf[t]++, m = ((c / 3) | 0) % 20; d = c % 3; k = m < 8 ? ARMS : m < 15 ? SPEAR : THROW; }
+      team[i] = t; kind[i] = k; div[i] = t * ND + d;
+      equip(i);
+      stam[i] = CFG.stamina; alive[i] = 1; live[nLive++] = i;
+      ang[i] = t === BLUE ? 0 : Math.PI; headX[i] = t === BLUE ? 1 : -1; cd[i] = rnd() * 0.6; lastHit[i] = -9;
+      x[i] = t === BLUE ? 1 : W - 1; y[i] = rnd() * H;
+    }
+    const gap = opts.gap ?? 420;
+    for (let t = 0; t < 2; t++) {
+      const dir = t === BLUE ? 1 : -1, n = comp[t].infantry / 3;
+      layout(t, ALL, W / 2 - dir * (gap / 2 + Math.ceil(n / frontOf(0, n)) * depthOf(t * ND) / 2), H / 2, dir, 0);
+    }
+    for (let i = 0; i < N; i++) {
+      const D = divs[div[i]];
+      x[i] = px[i] = clamp(D.ax + slotX[i], 6, W - 6);
+      y[i] = py[i] = clamp(D.ay + slotY[i], 6, H - 6);
+    }
+    if (opts.hero) {
+      let best = -1, bd = 1e18;
+      for (let i = 0; i < N; i++) if (team[i] === BLUE && div[i] < 3) {
+        const d = Math.abs(y[i] - H / 2) - 4 * x[i];
+        if (d < bd) { bd = d; best = i; }
+      }
+      makeHero(best);
+      px[best] = x[best] = Math.min(W - 20, x[best] + 40);
+    }
+    updateField();
+  })();
+
+  function makeHero(i) {
+    const G = S.gear = kit[i] = buildGear(S.loadout);
+    S.hero = i; hp[i] = maxHp[i] = G.hp; stam[i] = CFG.stamina; target[i] = -1; setState(i, IDLE, 0);
+    ammo[i] = G.ranged ? G.ranged.ammo : 0; cd[i] = bump[i] = 0; S.heroRide = ang[i];
+    rad[i] = G.rad; half[i] = G.half; headX[i] = Math.cos(ang[i]); headY[i] = Math.sin(ang[i]); mass[i] = G.mass;
+    S.heroX = x[i]; S.heroY = y[i];
+  }
+  // How far the body of i reaches from its centre in the direction (dx, dy), a unit vector.
+  function extent(i, dx, dy) { return rad[i] + (half[i] ? half[i] * Math.abs(dx * headX[i] + dy * headY[i]) : 0); }
+  // Where a missile aimed at (tx, ty) comes down, given the weapon's range.
+  function landing(tx, ty) {
+    const dx = tx - S.heroX, dy = ty - S.heroY, d = Math.hypot(dx, dy) || 1, k = Math.min(1, (S.gear.ranged ? S.gear.ranged.range : d) / d);
+    return [S.heroX + dx * k, S.heroY + dy * k];
+  }
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+
+  // Infantry stands side by side, centred on (cx, cy) and facing (fx, fy), with archers behind and cavalry on a wing.
+  function layout(t, mask, cx, cy, fx, fy) {
+    const lx = -fy, ly = fx, sel = [];
+    for (let k = 0; k < ND; k++) if (mask >> k & 1) {
+      const m = [];
+      for (let q = 0; q < nLive; q++) { const i = live[q]; if (alive[i] && div[i] === t * ND + k && i !== S.hero) m.push(i); }
+      if (!m.length) continue;
+      let lat = 0; for (const i of m) lat += x[i] * lx + y[i] * ly;
+      const cols = frontOf(k, m.length), sp = spacingOf(t * ND + k), dp = depthOf(t * ND + k);
+      sel.push({ k, sp, dp, d: divs[t * ND + k], m, lat: tick === 0 ? k : lat / m.length, w: cols * sp, depth: Math.ceil(m.length / cols) * dp });
+    }
+    const foot = sel.filter(g => g.k < 3), row = foot.length ? foot : sel, gap = 26;
+    row.sort((a, b) => a.lat - b.lat);
+    const width = row.reduce((s, g) => s + g.w, 0) + gap * (row.length - 1), depth = Math.max(0, ...row.map(g => g.depth));
+    const put = (g, side, fwd) => {
+      const r = Math.min(Math.max(g.w, g.depth) / 2 + 8, H / 2);
+      g.d.ax = clamp(cx + lx * side + fx * fwd, r, W - r); g.d.ay = clamp(cy + ly * side + fy * fwd, r, H - r);
+      g.d.fx = fx; g.d.fy = fy; g.back = depth / 2 + 26;
+      assignSlots(g, fx, fy);
+    };
+    let off = -width / 2;
+    for (const g of row) { put(g, off + g.w / 2, 0); off += g.w + gap; }
+    if (foot.length) for (const g of sel) {
+      if (g.k === 3) put(g, 0, -(depth / 2 + g.depth / 2 + 22));
+      if (g.k === 4) put(g, (tick === 0 || g.lat > cx * lx + cy * ly ? 1 : -1) * (width / 2 + gap + g.w / 2), 0);
+    }
+    return sel;
+  }
+  // Spears take the front ranks, then swords, then throwers. Ranks are ordered sideways, so paths rarely cross.
+  function assignSlots(g, fx, fy) {
+    const m = g.m, lx = -fy, ly = fx, sp = g.sp, cols = frontOf(g.k, m.length), rows = Math.ceil(m.length / cols);
+    m.sort((a, b) => RANK[kind[a]] - RANK[kind[b]] || (x[b] * fx + y[b] * fy) - (x[a] * fx + y[a] * fy));
+    for (let r = 0; r < rows; r++) {
+      const row = m.slice(r * cols, (r + 1) * cols).sort((a, b) => (x[a] * lx + y[a] * ly) - (x[b] * lx + y[b] * ly));
+      for (let c = 0; c < row.length; c++) {
+        const f = ((rows - 1) / 2 - r) * g.dp, s = (c - (row.length - 1) / 2) * sp;
+        slotX[row[c]] = fx * f + lx * s; slotY[row[c]] = fy * f + ly * s;
+      }
+    }
+  }
+  function enemyDir(t, fromX, fromY) {
+    let sx = 0, sy = 0, n = 0;
+    for (let k = 0; k < ND; k++) { const D = divs[(1 - t) * ND + k]; sx += D.cx * D.n; sy += D.cy * D.n; n += D.n; }
+    if (!n) return [t === BLUE ? 1 : -1, 0];
+    const dx = sx / n - fromX, dy = sy / n - fromY, l = Math.hypot(dx, dy) || 1;
+    return [dx / l, dy / l];
+  }
+
+  // Charging cavalry swings round the end of the enemy infantry to come in on the archers, if there are any.
+  function planRide(t, D) {
+    const e = (1 - t) * ND, A = divs[e + 3];
+    D.ride = 0;
+    if (A.n < 5 || !D.n) return;
+    let ix = 0, iy = 0, n = 0;
+    for (let k = 0; k < 3; k++) { const I = divs[e + k]; ix += I.cx * I.n; iy += I.cy * I.n; n += I.n; }
+    if (!n) return;
+    ix /= n; iy /= n;
+    let fx = ix - D.cx, fy = iy - D.cy;
+    const bx = A.cx - ix, by = A.cy - iy, bl = Math.hypot(bx, by);   // from their infantry back to their archers
+    if (bl < 20 || fx * bx + fy * by < 0) return;                    // already behind them
+    fx = bx / bl; fy = by / bl;
+    const lx = -fy, ly = fx;
+    let half = 0;
+    for (let k = 0; k < 3; k++) { const I = divs[e + k]; if (I.n) half = Math.max(half, Math.abs((I.cx - ix) * lx + (I.cy - iy) * ly) + frontOf(k, I.n) * spacingOf(e + k) / 2); }
+    const side = (D.cx - ix) * lx + (D.cy - iy) * ly > 0 ? 1 : -1, out = side * (half + 110);
+    D.rx = clamp(ix + lx * out + fx * 10, 60, W - 60); D.ry = clamp(iy + ly * out + fy * 10, 60, H - 60);
+    D.ride = 9; // give up on the detour after this many seconds
+  }
+
+  // mask: bit per division (1 | 2 | 4 infantry, 8 archers, 16 cavalry). MOVE uses (mx, my).
+  function command(t, mask, order, mx, my) {
+    updateField();
+    if (order === CHARGE) {
+      for (let k = 0; k < ND; k++) if (mask >> k & 1) {
+        const D = divs[t * ND + k];
+        if (k === 4 && D.order !== CHARGE) planRide(t, D);
+        D.order = CHARGE;
+      }
+      return;
+    }
+    if (order === MOVE || order === FOLLOW) {
+      const gx = order === MOVE ? clamp(mx, 20, W - 20) : S.heroX, gy = order === MOVE ? clamp(my, 20, H - 20) : S.heroY;
+      const [fx, fy] = enemyDir(t, gx, gy);
+      for (const g of layout(t, mask, gx, gy, fx, fy)) {
+        g.d.order = order;
+        g.d.ox = g.d.ax - gx - fx * g.back; g.d.oy = g.d.ay - gy - fy * g.back;
+      }
+      return;
+    }
+    for (let k = 0; k < ND; k++) if (mask >> k & 1) {
+      const D = divs[t * ND + k];
+      if (!D.n) continue;
+      const wasFormed = D.order === HOLD || D.order === WALL;
+      if (!wasFormed) { const [fx, fy] = enemyDir(t, D.cx, D.cy); layout(t, 1 << k, D.cx, D.cy, fx, fy); }
+      D.order = order;
+    }
+  }
+
+  // ---------- spatial structures ----------
+  function buildGrid() {
+    cellFill.fill(0);
+    for (let q = 0; q < nLive; q++) {
+      const i = live[q], c = ((y[i] / CFG.cell) | 0) * gw + ((x[i] / CFG.cell) | 0);
+      cellOf[i] = c; cellFill[c]++;
+    }
+    let s = 0;
+    for (let c = 0; c < cellFill.length; c++) { cellStart[c] = s; s += cellFill[c]; cellFill[c] = cellStart[c]; }
+    cellStart[cellFill.length] = s;
+    for (let q = 0; q < nLive; q++) { const i = live[q]; items[cellFill[cellOf[i]]++] = i; }
+  }
+  function updateField() {
+    for (let t = 0; t < 2; t++) { cCount[t].fill(0); cX[t].fill(0); cY[t].fill(0); }
+    for (const D of divs) { D.cx = D.cy = D.n = 0; }
+    for (let q = 0; q < nLive; q++) {
+      const i = live[q]; if (!alive[i]) continue;
+      const t = team[i], c = ((y[i] / CFG.coarse) | 0) * cw + ((x[i] / CFG.coarse) | 0), D = divs[div[i]];
+      cCount[t][c]++; cX[t][c] += x[i]; cY[t][c] += y[i];
+      if (i !== S.hero) { D.cx += x[i]; D.cy += y[i]; D.n++; }
+    }
+    for (const D of divs) if (D.n) { D.cx /= D.n; D.cy /= D.n; }
+    for (let t = 0; t < 2; t++) {
+      const e = 1 - t, g = goal[t], cnt = cCount[e], ex = cX[e], ey = cY[e];
+      for (let c = 0; c < cn; c++) { if (cnt[c]) { ex[c] /= cnt[c]; ey[c] /= cnt[c]; g[c] = c; } else g[c] = -1; }
+      const relax = (c, cxm, cym, o) => {
+        const s = g[o]; if (s < 0) return;
+        const cur = g[c];
+        if (cur < 0) { g[c] = s; return; }
+        const a = ex[s] - cxm, b = ey[s] - cym, p = ex[cur] - cxm, r = ey[cur] - cym;
+        if (a * a + b * b < p * p + r * r) g[c] = s;
+      };
+      for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) {
+        const c = j * cw + i, mx = (i + .5) * CFG.coarse, my = (j + .5) * CFG.coarse;
+        if (i) relax(c, mx, my, c - 1);
+        if (j) { relax(c, mx, my, c - cw); if (i) relax(c, mx, my, c - cw - 1); if (i < cw - 1) relax(c, mx, my, c - cw + 1); }
+      }
+      for (let j = ch - 1; j >= 0; j--) for (let i = cw - 1; i >= 0; i--) {
+        const c = j * cw + i, mx = (i + .5) * CFG.coarse, my = (j + .5) * CFG.coarse;
+        if (i < cw - 1) relax(c, mx, my, c + 1);
+        if (j < ch - 1) { relax(c, mx, my, c + cw); if (i < cw - 1) relax(c, mx, my, c + cw + 1); if (i) relax(c, mx, my, c + cw - 1); }
+      }
+    }
+  }
+  function findTarget(i, sight) {
+    const t = team[i], xi = x[i], yi = y[i], gx = (xi / CFG.cell) | 0, gy = (yi / CFG.cell) | 0;
+    const maxR = Math.ceil(sight / CFG.cell);
+    let best = -1, bd = sight * sight;
+    for (let r = 0; r <= maxR; r++) {
+      const safe = (r - 1) * CFG.cell;
+      if (best >= 0 && r > 0 && bd <= safe * safe) break;
+      const y0 = Math.max(0, gy - r), y1 = Math.min(gh - 1, gy + r);
+      for (let j = y0; j <= y1; j++) {
+        const step = (j === gy - r || j === gy + r) ? 1 : Math.max(1, 2 * r);
+        for (let k = gx - r; k <= gx + r; k += step) {
+          if (k < 0 || k >= gw) continue;
+          const c = j * gw + k;
+          for (let q = cellStart[c]; q < cellStart[c + 1]; q++) {
+            const o = items[q]; if (team[o] === t || !alive[o]) continue;
+            const dx = x[o] - xi, dy = y[o] - yi, d = dx * dx + dy * dy;
+            if (d < bd) { bd = d; best = o; }
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  // Random enemy near the closest enemy cluster, so volleys spread out. -1 when nothing is in range.
+  function findShot(i) {
+    const e = 1 - team[i], g = goal[team[i]][((y[i] / CFG.coarse) | 0) * cw + ((x[i] / CFG.coarse) | 0)], range = kit[i].ranged.range;
+    if (g < 0 || Math.hypot(cX[e][g] - x[i], cY[e][g] - y[i]) > range + 60) return -1;
+    for (let tries = 0; tries < 6; tries++) {
+      const j = tries ? 90 : 0;
+      const gx = clamp(((cX[e][g] + (rnd() - 0.5) * j) / CFG.cell) | 0, 0, gw - 1), gy = clamp(((cY[e][g] + (rnd() - 0.5) * j) / CFG.cell) | 0, 0, gh - 1);
+      const c = gy * gw + gx;
+      for (let q = cellStart[c]; q < cellStart[c + 1]; q++) {
+        const o = items[q];
+        if (team[o] === e && alive[o] && Math.hypot(x[o] - x[i], y[o] - y[i]) < range) return o;
+      }
+    }
+    return -1;
+  }
+
+  // ---------- combat ----------
+  function setState(i, s, t) { state[i] = s; timer[i] = dur[i] = t; }
+  function beginAttack(i) {
+    const hero = i === S.hero;
+    setState(i, WINDUP, kit[i].melee.windup);
+    stam[i] -= kit[i].melee.cost;
+    // A soldier who can see the swing coming may raise a guard. Attacks from behind get no reaction.
+    const j = hero ? findTarget(i, CFG.sight) : target[i];
+    if (j < 0 || j === S.hero || !alive[j] || (state[j] !== IDLE && state[j] !== BLOCK) || stam[j] < 20) return;
+    const dx = x[i] - x[j], dy = y[i] - y[j], d = Math.hypot(dx, dy) || 1;
+    if ((dx * Math.cos(ang[j]) + dy * Math.sin(ang[j])) / d < 0.1) return;
+    if (rnd() < (divs[div[j]].order === WALL ? 0.92 : !kit[j].hasShield ? 0.3 : 0.5)) { target[j] = i; setState(j, BLOCK, 0.4 + rnd() * 0.5); }
+  }
+  function strike(i) {
+    const K = kit[i].melee, reach = K.reach, maxHits = K.hits;
+    const ca = Math.cos(ang[i]), sa = Math.sin(ang[i]), far = reach + 9; // 9: the longest a horse sticks out beyond a man
+    const x0 = Math.max(0, ((x[i] - far) / CFG.cell) | 0), x1 = Math.min(gw - 1, ((x[i] + far) / CFG.cell) | 0);
+    const y0 = Math.max(0, ((y[i] - far) / CFG.cell) | 0), y1 = Math.min(gh - 1, ((y[i] + far) / CFG.cell) | 0);
+    let hits = 0, best = -1, bd = 1e9, blocked = false;
+    for (let j = y0; j <= y1; j++) for (let k = x0; k <= x1; k++) {
+      const c = j * gw + k;
+      for (let q = cellStart[c]; q < cellStart[c + 1]; q++) {
+        const o = items[q]; if (team[o] === team[i] || !alive[o]) continue;
+        const dx = x[o] - x[i], dy = y[o] - y[i], d = Math.hypot(dx, dy) || 0.001;
+        if (d > reach + extent(o, dx / d, dy / d) - CFG.radius || (dx * ca + dy * sa) / d < K.arc) continue;
+        if (maxHits > 1) { if (hits++ < maxHits) blocked = hit(i, o, dx / d, dy / d, MELEE, 1) || blocked; }
+        else if (d < bd) { bd = d; best = o; }
+      }
+    }
+    if (best >= 0) blocked = hit(i, best, (x[best] - x[i]) / bd, (y[best] - y[i]) / bd, MELEE, 1);
+    return blocked;
+  }
+  // (dx, dy) points from attacker to victim; a is -1 for missiles and -2 for the player's own. Returns true when the shield stopped it.
+  function hit(a, v, dx, dy, type, power) {
+    const facing = -(dx * Math.cos(ang[v]) + dy * Math.sin(ang[v]));
+    const heroA = a >= 0 && a === S.hero, heroV = v === S.hero, V = kit[v], D = divs[div[v]], shot = MISSILES[type];
+    const kick = type === IMPACT ? 170 * power : shot ? shot.kick : heroA ? 90 : 38;
+    lastHit[v] = time;
+    // Without a proper shield a soldier can still parry a blade, but not a missile or a horse.
+    const canBlock = facing > V.blockCos && (V.stopsMissiles || type === MELEE);
+    if (canBlock && type !== MELEE && !heroV && state[v] === IDLE && stam[v] > 15 && rnd() < (D.order === WALL ? 0.92 : 0.4)) setState(v, BLOCK, 0.5);
+    if (canBlock && state[v] === BLOCK) {
+      const wall = !heroV && D.order === WALL ? 2.4 : 1; // standing behind a raised shield is tiring
+      stam[v] -= V.blockCost * (heroA ? 2 : 1) * wall * (shot ? shot.weight : type === IMPACT ? 1.8 : 1);
+      vx[v] += dx * kick * 0.6 / mass[v]; vy[v] += dy * kick * 0.6 / mass[v];
+      flash[v] = -1;
+      if (stam[v] <= 0) { stam[v] = 12; setState(v, STAGGER, CFG.stagger); emit(EV_BREAK, x[v] - dx * 6, y[v] - dy * 6, team[v]); }
+      else emit(EV_BLOCK, x[v] - dx * 6, y[v] - dy * 6, team[v]);
+      return true;
+    }
+    let dmg, pierce = 0;
+    if (shot) { dmg = (shot.dmg + rnd() * shot.vary) * (a === -2 ? S.gear.ranged?.power ?? 1 : 1); pierce = shot.pierce; }
+    else if (type === IMPACT) dmg = power * kit[a].impact * (heroV ? 0.67 : 1);
+    else {
+      const w = kit[a].melee;
+      dmg = (w.dmg + rnd() * w.vary) * (w.antiHorse && V.mounted ? w.antiHorse : 1); pierce = w.pierce || 0;
+    }
+    const taken = shot ? V.vsMissile : V.vsMelee;
+    dmg *= taken + (1 - taken) * pierce;
+    if (!heroV && !V.mounted && !V.ranged?.long && facing > 0.2 && D.order !== CHARGE && Math.abs(D.ax + slotX[v] - x[v]) + Math.abs(D.ay + slotY[v] - y[v]) < 40) dmg *= CFG.braced;
+    if (facing < -0.3) dmg *= 1.5;
+    if (state[v] === STAGGER) dmg *= 1.3;
+    if (hurt(v, dmg, dx, dy, kick)) { if (heroA || a === -2) S.heroKills++; }
+    else if (state[v] !== STAGGER && (heroA || type === IMPACT)) setState(v, STAGGER, heroA ? 0.22 : heroV ? 0.25 : 0.5);
+    return false;
+  }
+  // Applies damage and knockback. Returns true if it killed.
+  function hurt(v, dmg, dx, dy, kick) {
+    hp[v] -= dmg; flash[v] = 1; lastHit[v] = time;
+    vx[v] += dx * kick / mass[v]; vy[v] += dy * kick / mass[v];
+    emit(EV_HIT, x[v], y[v], team[v]);
+    if (hp[v] > 0) return false;
+    alive[v] = 0; S.count[team[v]]--; S.dead.push(v);
+    emit(EV_DEATH, x[v], y[v], team[v]);
+    if (v === S.hero) { S.hero = -1; S.heroTimer = 1.6; }
+    return true;
+  }
+  // A horse at speed runs into someone. Someone with a spear or halberd who is facing it turns the charge back on the rider.
+  function impact(i, v, dx, dy, speed) {
+    const power = Math.min(1.1, speed / 120);
+    const facing = -(dx * Math.cos(ang[v]) + dy * Math.sin(ang[v]));
+    let keep;
+    if (kit[v].melee.antiHorse && facing > 0.4 && state[v] !== STAGGER) {
+      keep = 0.15;
+      if (hurt(v, 16 * power, dx, dy, 60 * power) && i === S.hero) S.heroKills++;
+      hurt(i, 105 * power * kit[i].vsMelee, -dx, -dy, 0);
+    } else keep = hit(i, v, dx, dy, IMPACT, power) ? 0.45 : 0.8;
+    vx[i] *= keep; vy[i] *= keep;
+  }
+
+  // ---------- missiles: they fly over the crowd and strike whoever stands where they land ----------
+  function launch(i) {
+    let t = aim[i];
+    if (t < 0 || !alive[t]) t = kit[i].ranged.long ? findShot(i) : target[i];
+    if (t < 0 || !alive[t] || M.n >= M.x.length) return;
+    const type = kit[i].ranged.type, sp = MISSILES[type].speed;
+    let T = Math.hypot(x[t] - x[i], y[t] - y[i]) / sp;
+    const s = (2 + T * sp * MISSILES[type].scatter) * Math.sqrt(rnd()), a = rnd() * 6.2832;
+    const dx = x[t] + vx[t] * T + Math.cos(a) * s - x[i], dy = y[t] + vy[t] * T + Math.sin(a) * s - y[i];
+    const d = Math.hypot(dx, dy) || 1; T = Math.max(0.05, d / sp);
+    const k = M.n++;
+    M.x[k] = x[i]; M.y[k] = y[i]; M.vx[k] = dx / T; M.vy[k] = dy / T; M.life[k] = M.dur[k] = T;
+    M.type[k] = type; M.team[k] = team[i]; M.own[k] = 0;
+    ammo[i]--;
+  }
+  function stepMissiles(dt) {
+    for (let k = 0; k < M.n; k++) {
+      M.x[k] += M.vx[k] * dt; M.y[k] += M.vy[k] * dt; M.life[k] -= dt;
+      if (M.life[k] > 0) continue;
+      const mx = M.x[k], my = M.y[k], gx = (mx / CFG.cell) | 0, gy = (my / CFG.cell) | 0;
+      let best = -1, bd = M.own[k] ? 5 : 3;
+      for (let j = Math.max(0, gy - 1); j <= Math.min(gh - 1, gy + 1); j++) for (let c = Math.max(0, gx - 1); c <= Math.min(gw - 1, gx + 1); c++)
+        for (let q = cellStart[j * gw + c]; q < cellStart[j * gw + c + 1]; q++) {
+          const o = items[q]; if (team[o] === M.team[k] || !alive[o]) continue;
+          let dx = mx - x[o], dy = my - y[o];
+          if (half[o]) { const l = clamp(dx * headX[o] + dy * headY[o], -half[o], half[o]); dx -= headX[o] * l; dy -= headY[o] * l; }
+          const d = Math.hypot(dx, dy) - rad[o];
+          if (d < bd) { bd = d; best = o; }
+        }
+      if (best >= 0) { const l = Math.hypot(M.vx[k], M.vy[k]) || 1; hit(M.own[k] ? -2 : -1, best, M.vx[k] / l, M.vy[k] / l, M.type[k], 1); }
+      const e = --M.n;
+      M.x[k] = M.x[e]; M.y[k] = M.y[e]; M.vx[k] = M.vx[e]; M.vy[k] = M.vy[e]; M.life[k] = M.life[e]; M.dur[k] = M.dur[e]; M.type[k] = M.type[e]; M.team[k] = M.team[e]; M.own[k] = M.own[e];
+      k--;
+    }
+  }
+
+  // ---------- per-actor update ----------
+  function turn(i, a, rate) {
+    let d = a - ang[i];
+    d -= Math.round(d / 6.283185307) * 6.283185307;
+    ang[i] += d > rate ? rate : d < -rate ? -rate : d;
+  }
+  // Runs shared attack / block timing. Returns movement multiplier.
+  function runState(i, dt, hero) {
+    const s = state[i], K = kit[i], cav = K.mounted;
+    if (flash[i] > 0) flash[i] = Math.max(0, flash[i] - dt * 6); else if (flash[i] < 0) flash[i] = Math.min(0, flash[i] + dt * 6);
+    if (cd[i] > 0) cd[i] -= dt;
+    if (s === IDLE || s === BLOCK) stam[i] = Math.min(CFG.stamina, stam[i] + dt * (s === BLOCK ? CFG.blockRegen : CFG.regen) * (hero ? 1.7 : 1) * K.regen);
+    else if (hero && s !== STAGGER) stam[i] = Math.min(CFG.stamina, stam[i] + dt * 12 * S.gear.regen);
+    if (s === IDLE) return 1;
+    timer[i] -= dt;
+    if (s === BLOCK) { if (timer[i] <= 0) setState(i, IDLE, 0); return cav ? 0.8 : 0.45; }
+    if (s === WINDUP) {
+      if (timer[i] <= 0) { const b = strike(i); setState(i, STRIKE, CFG.strike); cd[i] = b ? 0.25 : 0; }
+      return cav ? 1 : hero ? 0.7 : 0.35;
+    }
+    if (s === STRIKE) { if (timer[i] <= 0) setState(i, RECOVER, K.melee.recover + Math.max(0, cd[i])); return cav ? 1 : hero ? 0.7 : 0.3; }
+    if (s === RECOVER) { if (timer[i] <= 0) { setState(i, IDLE, 0); cd[i] = hero ? 0 : 0.15 + rnd() * 0.65; } return cav ? 1 : hero ? 0.8 : 0.5; }
+    if (s === SHOOT) {
+      if (hero) { if (timer[i] <= 0) { launchHero(i); setState(i, IDLE, 0); cd[i] = K.ranged.rest; } return cav ? 1 : 0.55; }
+      if (timer[i] <= 0) { launch(i); setState(i, IDLE, 0); cd[i] = K.ranged.rest + rnd() * K.ranged.vary; }
+      return K.ranged.long ? 0.1 : 0.4;
+    }
+    if (timer[i] <= 0) setState(i, IDLE, 0);
+    return 0;
+  }
+  function stepHero(i, dt) {
+    const I = S.input, G = S.gear, mounted = G.mounted; let mul = runState(i, dt, true);
+    if (state[i] !== STAGGER) ang[i] = I.aim;
+    if (I.block) {
+      if (state[i] === SHOOT) setState(i, IDLE, 0);
+      if (state[i] === IDLE || state[i] === BLOCK) { setState(i, BLOCK, 0.05); mul = mounted ? 0.8 : 0.45; }
+    } else if (state[i] === BLOCK) setState(i, IDLE, 0);
+    if (I.attack && state[i] === IDLE) {
+      // With a bow or javelins, only an enemy within arm's reach ahead (or an empty quiver) calls for the blade.
+      let shoot = ammo[i] > 0;
+      if (shoot) {
+        const t = findTarget(i, 30);
+        if (t >= 0) {
+          const dx = x[t] - x[i], dy = y[t] - y[i], d = Math.hypot(dx, dy) || 1;
+          if (d < SIDEARM.reach + extent(t, dx / d, dy / d) - CFG.radius && (dx * Math.cos(I.aim) + dy * Math.sin(I.aim)) / d > SIDEARM.arc) shoot = false;
+        }
+      }
+      if (shoot) { if (cd[i] <= 0) setState(i, SHOOT, G.ranged.draw); }
+      else if (stam[i] >= G.melee.cost) beginAttack(i);
+    }
+    if (time - lastHit[i] > 4) hp[i] = Math.min(maxHp[i], hp[i] + 17 * dt);
+    const l = Math.hypot(I.mx, I.my), k = Math.min(1, (mounted ? 3.2 : 14) * dt), sp = G.speed * mul / (l > 1 ? l : 1);
+    vx[i] += (I.mx * sp - vx[i]) * k; vy[i] += (I.my * sp - vy[i]) * k;
+    if (!mounted) return;
+    const speed = Math.hypot(vx[i], vy[i]);
+    if (speed > 12) { let d = Math.atan2(vy[i], vx[i]) - S.heroRide; d -= Math.round(d / 6.283185307) * 6.283185307; S.heroRide += d * Math.min(1, 9 * dt); }
+    if (bump[i] > 0) { bump[i] -= dt; return; }
+    if (speed < 60 || state[i] === STAGGER) return;
+    const t = findTarget(i, 30);
+    if (t < 0) return;
+    const dx = x[t] - x[i], dy = y[t] - y[i], d = Math.hypot(dx, dy) || 0.001;
+    if (d < extent(i, dx / d, dy / d) + extent(t, dx / d, dy / d) + 3 && (vx[i] * dx + vy[i] * dy) / (speed * d) > 0.6) { bump[i] = 0.12; impact(i, t, dx / d, dy / d, speed); }
+  }
+  function launchHero(i) {
+    const G = S.gear, w = G.ranged; if (M.n >= M.x.length || ammo[i] < 1) return;
+    const [lx, ly] = S.landing(S.input.tx, S.input.ty);
+    const d0 = Math.hypot(lx - x[i], ly - y[i]), s = (1 + d0 * 0.012) * Math.sqrt(rnd()), a = rnd() * 6.2832;
+    const dx = lx + Math.cos(a) * s - x[i], dy = ly + Math.sin(a) * s - y[i], d = Math.hypot(dx, dy) || 1;
+    const T = Math.max(0.05, d / w.speed), k = M.n++;
+    M.x[k] = x[i]; M.y[k] = y[i]; M.vx[k] = dx / T; M.vy[k] = dy / T; M.life[k] = M.dur[k] = T;
+    M.type[k] = w.type; M.team[k] = team[i]; M.own[k] = 1;
+    ammo[i]--;
+  }
+  function stepSoldier(i, dt) {
+    const mul = runState(i, dt, false), D = divs[div[i]], order = D.order, K = kit[i], R = K.ranged;
+    const cav = K.mounted, armed = ammo[i] > 0, archer = armed && R.long, thrower = armed && !R.long;
+    let t = target[i];
+    if ((t >= 0 && !alive[t]) || ((i >> 1) + tick) % 10 === 0) t = target[i] = findTarget(i, thrower ? R.range : CFG.sight);
+    let wx = 0, wy = 0, face = ang[i], dist = 1e9, dx = 0, dy = 0;
+    if (t >= 0) { dx = x[t] - x[i]; dy = y[t] - y[i]; dist = Math.hypot(dx, dy) || 0.001; face = Math.atan2(dy, dx); }
+    const reach = t >= 0 ? K.engage + extent(t, dx / dist, dy / dist) - CFG.radius : 0;
+    const speed = cav ? Math.hypot(vx[i], vy[i]) : 0;
+    let accel = cav ? 2.2 : 9;
+
+    if (order === CHARGE) {
+      if (rideOut[i] > 0) {                       // cavalry breaking off to charge again
+        rideOut[i] -= dt;
+        if (t >= 0) { rideX[i] = -dx / dist; rideY[i] = -dy / dist; }
+        wx = rideX[i]; wy = rideY[i];
+      } else if (cav && !archer && D.ride > 0 && dist > 34) {
+        const ax = D.rx + slotX[i] * 0.6 - x[i], ay = D.ry + slotY[i] * 0.6 - y[i], l = Math.hypot(ax, ay) || 1;
+        wx = ax / l; wy = ay / l;
+      } else if (t >= 0 && (!archer || dist < CFG.shy)) {
+        if (dist > reach - 2) { wx = dx / dist; wy = dy / dist; }
+        if (cav && speed < 45 && dist < reach + 8) {
+          pinned[i] += dt;
+          if (pinned[i] > 2) { pinned[i] = 0; rideOut[i] = 1.6 + rnd() * 0.8; }
+        }
+      } else {
+        const g = goal[team[i]][((y[i] / CFG.coarse) | 0) * cw + ((x[i] / CFG.coarse) | 0)];
+        if (g >= 0) {
+          const e = 1 - team[i], ax = cX[e][g] - x[i], ay = cY[e][g] - y[i], l = Math.hypot(ax, ay) || 1;
+          if (!archer || l > R.range * 0.8) { wx = ax / l; wy = ay / l; }
+          face = Math.atan2(ay, ax);
+        }
+      }
+    } else {
+      rideOut[i] = 0;
+      const sx = clamp(D.ax + slotX[i], 6, W - 6) - x[i], sy = clamp(D.ay + slotY[i], 6, H - 6) - y[i], sd = Math.hypot(sx, sy);
+      const leash = order === WALL ? 22 : cav ? 110 : archer ? 30 : 80, chase = order === WALL ? 34 : archer ? CFG.shy : 60;
+      if (t >= 0 && dist < chase && sd < leash) { if (dist > reach - 2) { wx = dx / dist; wy = dy / dist; } }
+      else if (sd > 2) {
+        const k = Math.min(1, sd / (cav ? 50 : 10)); wx = sx / sd * k; wy = sy / sd * k;
+        if (cav && sd < 90) accel = 5;
+        if (sd > 14 && dist > 30) face = Math.atan2(sy, sx);
+      }
+      if (t < 0 && sd <= 14) face = Math.atan2(D.fy, D.fx);
+      if (order === WALL && !archer && state[i] === IDLE && dist < 58 && sd < 20 && cd[i] > 0 && stam[i] > 8) setState(i, BLOCK, 0.3);
+    }
+
+    // Missiles: archers pick a spot in the enemy ranks, throwers use the nearest enemy.
+    if (state[i] === SHOOT) {
+      if (dist < CFG.shy) setState(i, IDLE, 0);
+      else if (aim[i] >= 0 && alive[aim[i]]) face = Math.atan2(y[aim[i]] - y[i], x[aim[i]] - x[i]);
+    } else if (state[i] === IDLE && cd[i] <= 0 && dist > CFG.shy) {
+      const a = thrower ? t : archer && (i + tick) % 6 < 2 ? findShot(i) : -1;
+      if (a >= 0) { aim[i] = a; setState(i, SHOOT, R.draw); }
+    }
+
+    if (cav) {
+      if (speed > 40) face = Math.atan2(vy[i], vx[i]);
+      if (bump[i] > 0) bump[i] -= dt;
+      else if (speed > 60 && t >= 0 && state[i] !== STAGGER && dist < extent(i, dx / dist, dy / dist) + extent(t, dx / dist, dy / dist) + 3 && (vx[i] * dx + vy[i] * dy) / (speed * dist) > 0.6) {
+        bump[i] = 0.14;
+        impact(i, t, dx / dist, dy / dist, speed);
+        if (!alive[i]) return;
+        if (!alive[t]) { target[i] = -1; return; }
+      }
+    }
+
+    // Blocked by the man in front: slow down and slide along the line, which is what makes wings wrap around.
+    const against = pushX[i] * wx + pushY[i] * wy;
+    if (against < -0.12) {
+      const side = ((i >> 1) & 1 ? 0.55 : -0.55), keep = cav ? 0.75 : 0.3, ox = wx;
+      wx = wx * keep - wy * side; wy = wy * keep + ox * side;
+    }
+
+    turn(i, face, (state[i] === WINDUP ? 2 : state[i] === STAGGER ? 0 : cav ? 5 : 8) * dt);
+
+    if ((state[i] === IDLE || (state[i] === BLOCK && order === WALL)) && cd[i] <= 0 && dist < reach && stam[i] > 24) {
+      if ((dx * Math.cos(ang[i]) + dy * Math.sin(ang[i])) / dist > (cav ? 0.4 : Math.max(0.85, K.melee.arc))) {
+        const guarded = state[t] === BLOCK && -(dx * Math.cos(ang[t]) + dy * Math.sin(ang[t])) / dist > CFG.blockCos;
+        if (order === WALL && rnd() < 0.3) cd[i] = 0.4;
+        else if (guarded && rnd() < 0.5) cd[i] = 0.25;
+        else beginAttack(i);
+      }
+    }
+    const k = Math.min(1, accel * dt), sp = K.speed * mul;
+    vx[i] += (wx * sp - vx[i]) * k; vy[i] += (wy * sp - vy[i]) * k;
+  }
+
+  // ---------- collisions ----------
+  // Contacts are found once per step, then solved several times, moving bodies apart in proportion to their mass.
+  let conA = new Int32Array(N * 8 + 64), conB = new Int32Array(N * 8 + 64), nCon = 0;
+  const SKIN = 1.5; // also keep pairs that are nearly touching, since solving one contact can close another
+  function addPair(a, b) {
+    const dx = x[b] - x[a], dy = y[b] - y[a], r = rad[a] + rad[b] + half[a] + half[b] + SKIN;
+    if (dx * dx + dy * dy >= r * r) return;
+    if (nCon === conA.length) { const g = o => { const n = new Int32Array(o.length * 2); n.set(o); return n; }; conA = g(conA); conB = g(conB); }
+    conA[nCon] = a; conB[nCon++] = b;
+  }
+  function findContacts() {
+    nCon = 0;
+    for (let j = 0; j < gh; j++) for (let k = 0; k < gw; k++) {
+      const c = j * gw + k, s = cellStart[c], e = cellStart[c + 1];
+      for (let p = s; p < e; p++) {
+        const a = items[p];
+        if (!alive[a]) continue;
+        if (half[a]) { // a horse is longer than a cell, so look two cells out
+          const k0 = Math.max(0, k - 2), k1 = Math.min(gw - 1, k + 2), j1 = Math.min(gh - 1, j + 2);
+          for (let v = Math.max(0, j - 2); v <= j1; v++) for (let q = cellStart[v * gw + k0]; q < cellStart[v * gw + k1 + 1]; q++) {
+            const o = items[q]; if (alive[o] && (!half[o] || o > a)) addPair(a, o);
+          }
+          continue;
+        }
+        for (let q = p + 1; q < (k < gw - 1 ? cellStart[c + 2] : e); q++) { const o = items[q]; if (alive[o] && !half[o]) addPair(a, o); }
+        if (j < gh - 1) {
+          const from = c + gw - (k ? 1 : 0), to = c + gw + (k < gw - 1 ? 1 : 0);
+          for (let q = cellStart[from]; q < cellStart[to + 1]; q++) { const o = items[q]; if (alive[o] && !half[o]) addPair(a, o); }
+        }
+      }
+    }
+  }
+  function solve(a, b) {
+    let dx = x[b] - x[a], dy = y[b] - y[a];
+    const la = half[a], lb = half[b], min = rad[a] + rad[b];
+    if (la || lb) { // closest points on the two spines
+      const ax = headX[a], ay = headY[a], bx = headX[b], by = headY[b], da = dx * ax + dy * ay, db = dx * bx + dy * by;
+      let u = 0, v = 0;
+      if (la && lb) {
+        const c = ax * bx + ay * by, den = 1 - c * c;
+        u = den > 0.01 ? clamp((da - c * db) / den, -la, la) : clamp(da / 2, -la, la);
+        v = clamp(u * c - db, -lb, lb);
+        u = clamp(da + v * c, -la, la);
+      } else if (la) u = clamp(da, -la, la); else v = clamp(-db, -lb, lb);
+      const cx = dx, cy = dy;
+      dx += bx * v - ax * u; dy += by * v - ay * u;
+      if (dx * dx + dy * dy < 0.01) { dx = cx * 0.05; dy = cy * 0.05; } // spines cross: part along the line of centres
+    }
+    const d2 = dx * dx + dy * dy;
+    if (d2 >= min * min) return;
+    let d = Math.sqrt(d2);
+    if (d < 0.001) { const r = (a * 2.399 + b) % 6.283; dx = Math.cos(r); dy = Math.sin(r); d = 1; }
+    const w = invMass[a] + invMass[b], o = (d2 < 1e-6 ? min : min - d) * 0.8 / (w * d), oa = o * invMass[a], ob = o * invMass[b];
+    x[a] -= dx * oa; y[a] -= dy * oa; x[b] += dx * ob; y[b] += dy * ob;
+  }
+  function collide(dt) {
+    for (let q = 0; q < nLive; q++) {
+      const i = live[q];
+      startX[i] = x[i]; startY[i] = y[i];
+      invMass[i] = (state[i] === BLOCK ? 0.6 : 1) / mass[i]; // a man braced behind his guard is harder to shove
+      if (half[i]) { const a = i === S.hero ? S.heroRide : ang[i]; headX[i] = Math.cos(a); headY[i] = Math.sin(a); }
+    }
+    findContacts();
+    for (let n = 0; n < CFG.solves; n++) {
+      if ((n + tick) & 1) for (let c = 0; c < nCon; c++) solve(conA[c], conB[c]);
+      else for (let c = nCon - 1; c >= 0; c--) solve(conA[c], conB[c]);
+    }
+    for (let q = 0; q < nLive; q++) {
+      const i = live[q], edge = rad[i] + half[i] + 1;
+      const ox = clamp(x[i] - startX[i], -3, 3), oy = clamp(y[i] - startY[i], -3, 3), l = Math.hypot(ox, oy);
+      x[i] = clamp(startX[i] + ox, edge, W - edge); y[i] = clamp(startY[i] + oy, edge, H - edge);
+      pushX[i] = ox; pushY[i] = oy;
+      if (l > 0.02) { // lose the speed that the contact stopped, so nobody keeps driving into the man in front
+        const into = (vx[i] * ox + vy[i] * oy) / l;
+        if (into < 0) { const k = Math.min(-into, l / dt) / l; vx[i] += ox * k; vy[i] += oy * k; }
+      }
+    }
+  }
+
+  // ---------- army AI ----------
+  const plans = opts.plans ?? [Math.floor(rnd() * 3), Math.floor(rnd() * 3)], stage = [0, 0];
+  const cavPlans = opts.cavPlans ?? [Math.floor(rnd() * 2), Math.floor(rnd() * 2)];
+  function commander(t) {
+    const dir = t === BLUE ? 1 : -1, start = t === BLUE ? nBlue : nRed;
+    if (stage[t] === 0) {
+      stage[t] = 1;
+      if (plans[t] === 0) command(t, 7, CHARGE);
+      else if (plans[t] === 1) {               // wings sweep wide, centre walks in
+        command(t, t === BLUE ? 1 : 4, MOVE, W / 2 + dir * 40, H * 0.1);
+        command(t, t === BLUE ? 4 : 1, MOVE, W / 2 + dir * 40, H * 0.9);
+        command(t, 2, MOVE, W / 2 - dir * 60, H / 2);
+      } else {                                  // centre braces, wings attack
+        command(t, 5, CHARGE);
+        command(t, 2, MOVE, W / 2 - dir * 90, H / 2);
+      }
+      command(t, 8, CHARGE);
+      if (cavPlans[t] === 0) command(t, 16, CHARGE); // otherwise the cavalry waits in reserve
+    } else if (stage[t] === 1 && (time > 9 || S.count[t] < start * 0.95)) {
+      stage[t] = 2;
+      if (plans[t] === 2) command(t, 2, WALL); else command(t, 7, CHARGE);
+    } else if (stage[t] === 2 && (time > 24 || S.count[t] < start * 0.85)) { stage[t] = 3; command(t, ALL, CHARGE); }
+  }
+
+  function step(dt) {
+    time += dt; tick++;
+    if (tick % 30 === 1) { commander(RED); if (opts.autoBlue) commander(BLUE); }
+    if (S.hero < 0 && opts.hero && S.count[BLUE] > 0) {
+      S.heroTimer -= dt;
+      if (S.heroTimer <= 0) {
+        let best = -1, bd = 1e18;
+        for (let q = 0; q < nLive; q++) { const i = live[q]; if (team[i] !== BLUE) continue; const a = x[i] - S.heroX, b = y[i] - S.heroY, d = a * a + b * b + (kit[i].mounted || div[i] > 2 ? 1e9 : 0); if (d < bd) { bd = d; best = i; } }
+        if (best >= 0) { makeHero(best); S.promotions++; }
+      }
+    }
+    for (const D of divs) if (D.ride > 0) { D.ride -= dt; if (Math.hypot(D.cx - D.rx, D.cy - D.ry) < 80) D.ride = 0; }
+    for (const D of divs) if (D.order === FOLLOW) { D.ax = S.heroX + D.ox; D.ay = S.heroY + D.oy; }
+    buildGrid();
+    if (tick % 8 === 1) updateField();
+
+    stepMissiles(dt);
+    const rev = rnd() < 0.5; // random direction so neither team always acts first
+    for (let q = 0; q < nLive; q++) {
+      const i = live[rev ? nLive - 1 - q : q];
+      if (!alive[i]) continue;
+      if (i === S.hero) stepHero(i, dt); else stepSoldier(i, dt);
+    }
+    for (let q = 0; q < nLive; q++) { const i = live[q]; px[i] = x[i]; py[i] = y[i]; x[i] += vx[i] * dt; y[i] += vy[i] * dt; }
+    collide(dt);
+    let w = 0;
+    for (let q = 0; q < nLive; q++) {
+      const i = live[q]; if (!alive[i]) continue;
+      live[w++] = i;
+    }
+    nLive = w;
+    if (S.hero >= 0) { S.heroX = x[S.hero]; S.heroY = y[S.hero]; }
+  }
+  return S;
+}
+</script>
+
+<!-- Rendering, input and interface. -->
+<script id="game">
+"use strict";
+const $ = id => document.getElementById(id);
+const canvas = $("gl");
+const PARTS = [0, 7, 8, 1, 2, 3, 9, 4, 5, 6], PART_COUNT = PARTS.length, // drawing order, bottom to top
+  STRIDE = 8, MAX_PARTICLES = 1200, DT = 1 / 60;
+const DEAD = 6, SPARK = 7, FLY = 8; // FLY + missile type gives states 9 and 10
+
+// ---------- renderer: one instanced draw, each instance expands into a few tight quads ----------
+const VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aV;   // corner xy, part
+layout(location=1) in vec4 aA;   // x, y, angle, scale
+layout(location=2) in vec4 aB;   // packed look (see main), phase, health 0..1, flash
+uniform vec4 uCam;               // centre xy, clip scale xy
+uniform float uPx;               // world units per device pixel
+out vec2 vP; flat out vec2 vH; flat out float vR; flat out vec4 vCol; flat out vec4 vEdge; flat out int vArc; flat out float vPh;
+const vec3 BLUE = vec3(.122,.373,.812), RED = vec3(.812,.227,.173), GOLD = vec3(.93,.66,.05), STEEL = vec3(.17,.21,.25), WOOD = vec3(.40,.27,.15), HORSE = vec3(.45,.34,.27);
+mat2 rot(float a){ float c=cos(a), s=sin(a); return mat2(c,s,-s,c); }
+void main(){
+  // state 4 bits, team 1, hero 1, then the equipment: weapon 4, armour 3, helmet 3, shield 3, crest 3, mount 2
+  int code = int(aB.x), st = code & 15, kd = (code >> 6) & 15, part = int(aV.z + .5);
+  bool red = (code & 16) != 0, hero = (code & 32) != 0;
+  int armour = (code >> 10) & 7, helm = (code >> 13) & 7, shield = (code >> 16) & 7, crest = (code >> 19) & 7, mount = (code >> 22) & 3;
+  bool mace = kd == 1, spear = kd == 2, halb = kd == 3, axe = kd == 4, jav = kd == 5, hatchet = kd == 6, archer = kd == 7 || kd == 8, xbow = kd == 8, cav = mount > 0, melee = st >= 1 && st <= 3;
+  vec3 CR = crest == 0 ? GOLD : crest == 1 ? vec3(1) : crest == 2 ? vec3(.18,.62,.36) : crest == 3 ? vec3(.54,.31,.77) : crest == 4 ? vec3(.91,.44,.10) : crest == 5 ? vec3(.88,.42,.61) : vec3(.11,.15,.19);
+  float ph = aB.y; vec3 T = red ? RED : BLUE;
+  vec2 c = vec2(0), h = vec2(0); float r = 0., rad = 0., a = 1.; vec3 col = T, edge = T * .55;
+  vArc = 0; vPh = ph;
+  if (st == ${SPARK}) {
+    if (part == 2) { h = vec2(1); rad = 1.; a = ph; col = aB.w > 1.5 ? T : aB.w > .5 ? GOLD : vec3(1); edge = col; }
+  } else if (st == ${DEAD}) {
+    if (part == 2) { h = vec2(.72,1.05); rad = .7; col = mix(T, vec3(.6,.64,.62), .45); edge = col; a = .3; }
+    if (part == 7 && cav) { h = vec2(2.,.7); rad = .66; col = mix(HORSE, vec3(.6,.64,.62), .4); edge = col; a = .35; }
+    if (part == 4) { h = vec2(.45); rad = .45; c = vec2(.5,0); col = mix(T, vec3(.6,.64,.62), .3); edge = col; a = .35; }
+  } else if (st > 8) {
+    bool bolt = st == 11, hatch = st == 12, arrow = st == 9;
+    if (part == 2) { h = arrow ? vec2(.9, .055) : bolt ? vec2(.6, .08) : hatch ? vec2(.5, .08) : vec2(1.6, .09); rad = .05; edge = arrow || bolt ? STEEL : WOOD * .7; if (hatch) r = ph; }
+    if (part == 4) { h = hatch ? vec2(.17, .3) : vec2(.22, .13); rad = .08; c = vec2(arrow ? -.8 : bolt ? -.5 : hatch ? .42 : 1.6, 0); if (hatch) { r = ph; c = rot(r) * c; } col = arrow || bolt ? T : STEEL; edge = col; }
+  } else {
+    float e = ph * ph * (3. - 2. * ph), sw = .75;
+    if (st == ${1}) sw = mix(.75, 2.1, e);
+    if (st == ${2}) sw = mix(2.1, -.95, ph);
+    if (st == ${3}) sw = mix(-.95, .75, e);
+    if (st == ${4}) sw = 1.6;
+    if (st == ${5}) sw = 2.4 + sin(ph * 20.) * .15;
+    bool bl = st == ${4};
+    if (part == 0 && hero) { h = vec2(1.95); rad = 1.95; col = CR; edge = CR * .8; a = .55; }
+    if (cav && part == 7) { h = vec2(2.05, .7); rad = .66; c = vec2(-.1, 0); col = HORSE; edge = HORSE * .55; }
+    if (cav && part == 8) { h = vec2(.62, .34); rad = .3; c = vec2(2.15, 0); col = HORSE; edge = HORSE * .55; }
+    if (cav && (part == 7 || part == 8)) {
+      if (mount == 2) { h *= vec2(1.03, 1.12); rad *= 1.12; col = HORSE * .72; edge = HORSE * .35; }
+      if (mount == 3) { h *= vec2(1.05, 1.2); rad *= 1.2; col = mix(T * .75, vec3(.8), .25); edge = T * .4; }
+      if (hero) { r = aB.z; c = rot(r) * c; }   // the player's horse goes its own way while the rider aims
+    }
+    float push = st == 1 ? mix(0., -.9, e) : st == 2 ? mix(-.9, 1.1, ph) : st == 3 ? mix(1.1, 0., e) : 0.;
+    float fade = hero ? 1. : mix(1., .3, smoothstep(.35, 1.1, uPx));
+    if (part == 1 && !spear && st == ${2}) { h = vec2(3.1); vArc = 1; col = vec3(1); a = .75 * (1. - ph * .6); }
+    if (part == 2) {
+      h = vec2(.72, 1.05); rad = .72;
+      float metal = hero ? 1. : .75; // soldiers keep more of their team colour
+      if (armour == 0) { h = vec2(.66, .98); rad = .66; col = mix(T, vec3(1), .12); }
+      if (armour == 1) { col = mix(T, vec3(.42,.28,.16), .4 * metal); edge = vec3(.26,.17,.1); }
+      if (armour == 2) { col = mix(T, vec3(.55,.6,.65), .35 * metal); edge = STEEL; }
+      if (armour == 3) { h = vec2(.75, 1.1); rad = .73; col = mix(T, vec3(.78,.66,.4), .45 * metal); edge = vec3(.36,.28,.13); }
+      if (armour == 4) { h = vec2(.78, 1.15); rad = .74; col = mix(T, vec3(.86,.9,.94), .6 * metal); edge = STEEL; }
+    }
+    if (part == 3) {
+      a = fade; rad = .08;
+      if (spear) { c = vec2(1.1 + push, .82); h = vec2(2.3, .1); edge = WOOD; }
+      else if ((jav || hatchet) && !melee && st != 4) { c = vec2(st == 8 ? .5 - e : .5, 1.); h = vec2(jav ? 1.6 : .65, .1); edge = WOOD; }
+      else if (xbow && !melee && st != 4) { c = vec2(1., 0); h = vec2(.95, .13); edge = WOOD; }
+      else if (archer) { if (melee || st == 4) { r = sw; c = rot(sw) * vec2(1.45, 0); h = vec2(.5, .12); edge = STEEL; } }
+      else {
+        float len = halb ? 1.75 : axe ? 1.4 : mace ? .85 : 1.; if (cav) len += .3;
+        r = sw; c = rot(sw) * vec2(.95 + len, 0); h = vec2(len, .13); edge = halb || axe || mace ? WOOD : STEEL;
+      }
+    }
+    if (part == 9) {
+      a = fade; rad = .06; edge = STEEL; col = STEEL;
+      if (spear) { c = vec2(3.4 + push, .82); h = vec2(.36, .19); }
+      if (axe || halb) { r = sw; c = rot(sw) * vec2((halb ? 3.9 : 3.2) + (cav ? .6 : 0.), .12); h = halb ? vec2(.42, .4) : vec2(.3, .55); col = vec3(.75,.8,.84); }
+      if (mace) { r = sw; c = rot(sw) * vec2(cav ? 3.3 : 2.7, 0); h = vec2(.34); rad = .3; }
+      if (hatchet && !melee && st != 4) { c = vec2(st == 8 ? 1. - e : 1., 1.08); h = vec2(.18, .3); }
+      if (archer && !xbow && st == 8) { c = vec2(1.2 - .7 * e, 0); h = vec2(1., .08); }
+    }
+    if (part == 4) {
+      h = vec2(.5); rad = .5; col = vec3(.45,.3,.2); edge = vec3(.3,.19,.12);
+      if (helm == 1) { h = vec2(.56); rad = .56; col = mix(T, vec3(.86,.8,.68), .6); edge = T * .55; }
+      if (helm == 2) { h = vec2(.56, .5); rad = .5; col = vec3(.62,.67,.71); edge = STEEL; }
+      if (helm == 3) { h = vec2(.68); rad = .68; col = vec3(.68,.73,.77); edge = STEEL; }
+      if (helm == 4) { h = vec2(.74, .5); rad = .46; c = vec2(-.14, 0); col = vec3(.75,.79,.83); edge = STEEL; }
+      if (helm == 5) { h = vec2(.6, .54); rad = .42; col = vec3(.85,.88,.91); edge = STEEL; }
+    }
+    if (hero && part == 6) { h = vec2(.5, .15); rad = .14; c = vec2(-.15, 0); col = CR; edge = CR; }
+    if (part == 5 && archer) { if (!melee && st != 4) { h = vec2(1.6); vArc = 2; col = WOOD; if (xbow) c = vec2(.35, 0); } }
+    else if (part == 5 && shield > 0) {
+      r = bl ? 0. : st == ${5} ? -2.2 : -1.15; c = rot(r) * vec2(bl ? 1.3 : 1.0, 0);
+      float wide = shield == 1 ? .5 : shield == 2 ? .75 : shield == 3 ? .92 : 1.15;
+      h = vec2(shield == 4 ? .24 : .2, wide * (bl ? 1.4 : 1.)); rad = .18; col = mix(T, vec3(1), .72); edge = STEEL;
+      if (aB.w < 0.) col = mix(col, GOLD, -aB.w);
+    }
+    if (part == 6 && !hero && aB.z < .999) { h = vec2(.24); rad = .24; col = mix(vec3(.1), T, aB.z); edge = col; }
+    if (!hero && (part == 2 || part == 4)) { float far = smoothstep(.25, .9, uPx) * .8; col = mix(col, T, far); edge = mix(edge, T * .55, far); } // from afar, sides matter more than gear
+    if (aB.w > 0. && part >= 2) { col = mix(col, vec3(1), aB.w); }
+  }
+  if (h.x == 0.) { gl_Position = vec4(2,2,2,1); return; }
+  float pad = 1.5 * uPx / aA.w;
+  vP = aV.xy * (h + pad); vH = h; vR = rad; vCol = vec4(col, a); vEdge = vec4(edge, a);
+  vec2 w = aA.xy + rot(aA.z) * (c + rot(r) * vP) * aA.w;
+  gl_Position = vec4((w - uCam.xy) * uCam.zw, 0, 1);
+}`;
+const FS = `#version 300 es
+precision highp float;
+in vec2 vP; flat in vec2 vH; flat in float vR; flat in vec4 vCol; flat in vec4 vEdge; flat in int vArc; flat in float vPh;
+out vec4 o;
+void main(){
+  float aa = max(fwidth(vP.x) + fwidth(vP.y), 1e-4) * .5;
+  if (vArc == 1) {
+    float d = length(vP), an = atan(vP.y, vP.x), tip = mix(2.1, -.95, vPh);
+    float ring = smoothstep(1.3, 2.7, d) * smoothstep(3.05, 3.05 - aa * 2., d);
+    float trail = step(tip, an) * smoothstep(tip + 1.5, tip, an);
+    float k = ring * trail * vCol.a; o = vec4(vCol.rgb * k, k); return;
+  }
+  if (vArc == 2) {
+    float k = clamp(.5 - (abs(length(vP) - 1.4) - .12) / aa, 0., 1.) * step(abs(atan(vP.y, vP.x)), .95);
+    o = vec4(vCol.rgb, 1) * k; return;
+  }
+  vec2 q = abs(vP) - vH + vR;
+  float d = length(max(q, 0.)) + min(max(q.x, q.y), 0.) - vR;
+  float k = clamp(.5 - d / aa, 0., 1.);
+  vec4 c = mix(vCol, vEdge, smoothstep(-.2, -.1, d) * step(.15, vH.x));
+  o = vec4(c.rgb, 1) * c.a * k;
+}`;
+const GVS = `#version 300 es
+in vec2 aV; uniform vec4 uCam; out vec2 vW;
+void main(){ vW = aV / uCam.zw + uCam.xy; gl_Position = vec4(aV, 0, 1); }`;
+const GFS = `#version 300 es
+precision highp float;
+in vec2 vW; uniform vec2 uSize; uniform float uPx; out vec4 o;
+float line(float v, float w){ return clamp(w * .5 / uPx + .5 - abs(v) / uPx, 0., 1.) * min(1., w / uPx); }
+void main(){
+  vec3 g = vec3(.835,.859,.839);
+  vec2 cell = floor(vW / 100.); g -= .012 * mod(cell.x + cell.y, 2.);
+  vec2 f = vW - 100. * floor(vW / 100. + .5);
+  g = mix(g, vec3(.70,.74,.72), .55 * max(line(f.x, 1.), line(f.y, 1.)));
+  g = mix(g, vec3(.99), .8 * line(vW.x - uSize.x * .5, 3.));
+  vec2 e = max(-vW, vW - uSize); float out_ = max(e.x, e.y);
+  if (out_ > 0.) g = vec3(.70,.745,.725);
+  g = mix(g, vec3(.32,.38,.42), line(out_, 4.));
+  o = vec4(g, 1);
+}`;
+
+let gl, prog, gprog, loc, gloc, vao, deadVao, groundVao, instBuf, deadBuf, quadBuf;
+let inst = new Float32Array(0), deadCount = 0, deadCap = 0;
+function compile(v, f) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) {
+    const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(sh));
+    gl.attachShader(p, sh);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+function initGL() {
+  prog = compile(VS, FS); gprog = compile(GVS, GFS);
+  loc = { cam: gl.getUniformLocation(prog, "uCam"), px: gl.getUniformLocation(prog, "uPx") };
+  gloc = { cam: gl.getUniformLocation(gprog, "uCam"), px: gl.getUniformLocation(gprog, "uPx"), size: gl.getUniformLocation(gprog, "uSize") };
+  const verts = [];
+  for (const p of PARTS) for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) verts.push(a, b, p);
+  quadBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+  instBuf = gl.createBuffer(); deadBuf = gl.createBuffer();
+  const make = buf => {
+    const v = gl.createVertexArray(); gl.bindVertexArray(v);
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    for (const k of [1, 2]) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, STRIDE * 4, (k - 1) * 16); gl.vertexAttribDivisor(k, 1); }
+    return v;
+  };
+  vao = make(instBuf); deadVao = make(deadBuf);
+  groundVao = gl.createVertexArray(); gl.bindVertexArray(groundVao);
+  const gb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, gb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const al = gl.getAttribLocation(gprog, "aV"); gl.enableVertexAttribArray(al); gl.vertexAttribPointer(al, 2, gl.FLOAT, false, 0, 0);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+}
+function allocBuffers() {
+  inst = new Float32Array((sim.N + sim.missiles.x.length + MAX_PARTICLES) * STRIDE);
+  gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferData(gl.ARRAY_BUFFER, inst.byteLength, gl.DYNAMIC_DRAW);
+  deadCap = sim.N; deadCount = 0;
+  gl.bindBuffer(gl.ARRAY_BUFFER, deadBuf); gl.bufferData(gl.ARRAY_BUFFER, deadCap * STRIDE * 4, gl.DYNAMIC_DRAW);
+}
+
+// Draws one soldier into a corner of the main canvas and copies it to canvas c, before the frame itself is drawn.
+function drawFigure(c, now, zoom, shoots, codeOf, isHero) {
+  const dpr = Math.min(devicePixelRatio || 1, 2), w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr);
+  if (!w || canvas.width < w || canvas.height < h) return;
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const z = zoom * dpr, sx = 2 * z / w, sy = -2 * z / h;
+  // Loop: rest, attack, rest, block.
+  let t = reduceMotion ? 0 : (now / 1000) % 5, st = IDLE, ph = 0;
+  if (t > 1 && t < 1.9) { t -= 1; if (shoots) { st = SHOOT; ph = Math.min(1, t / 0.6); if (t > 0.65) st = IDLE; } else if (t < 0.4) { st = WINDUP; ph = t / 0.4; } else if (t < 0.55) { st = STRIKE; ph = (t - 0.4) / 0.15; } else { st = RECOVER; ph = (t - 0.55) / 0.35; } }
+  else if (t > 3 && t < 4.3) st = BLOCK;
+  gl.viewport(0, 0, w, h);
+  gl.useProgram(gprog); gl.uniform4f(gloc.cam, 50, 50, sx, sy); gl.uniform1f(gloc.px, 1 / z); gl.uniform2f(gloc.size, 1000, 1000);
+  gl.bindVertexArray(groundVao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const turnBy = reduceMotion ? 0 : Math.sin(now / 1900) * 0.3;
+  inst.set([46, isHero ? 47 : 46, turnBy, isHero ? CFG.heroRadius : CFG.radius, codeOf(st), ph, isHero ? -turnBy : 1, 0]);
+  gl.useProgram(prog); gl.uniform4f(loc.cam, 50, 50, sx, sy); gl.uniform1f(loc.px, 1 / z);
+  gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst, 0, STRIDE);
+  gl.bindVertexArray(vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, PART_COUNT * 6, 1);
+  c.getContext("2d").drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, w, h);
+}
+function drawPreview(now) {
+  const g = buildGear(loadout);
+  drawFigure($("preview"), now, 4.4, !!g.ranged, st => st + g.code, true);
+}
+
+// ---------- particles ----------
+const P = { n: 0, x: new Float32Array(MAX_PARTICLES), y: new Float32Array(MAX_PARTICLES), vx: new Float32Array(MAX_PARTICLES), vy: new Float32Array(MAX_PARTICLES), life: new Float32Array(MAX_PARTICLES), kind: new Uint8Array(MAX_PARTICLES), team: new Uint8Array(MAX_PARTICLES) };
+function consumeEvents() {
+  const hw = innerWidth / cam.z / 2 + 20, hh = innerHeight / cam.z / 2 + 20;
+  if (cam.z > 0.9 && !reduceMotion) for (let e = 0; e < sim.evN; e++) {
+    const x = sim.evX[e], y = sim.evY[e], t = sim.evType[e];
+    if (Math.abs(x - cam.x) > hw || Math.abs(y - cam.y) > hh) continue;
+    const count = t === EV_DEATH ? 6 : t === EV_BREAK ? 8 : 3;
+    for (let k = 0; k < count && P.n < MAX_PARTICLES; k++) {
+      const i = P.n++, a = Math.random() * 6.283, s = 25 + Math.random() * 65;
+      P.x[i] = x; P.y[i] = y; P.vx[i] = Math.cos(a) * s; P.vy[i] = Math.sin(a) * s; P.life[i] = 1;
+      P.kind[i] = t === EV_BLOCK || t === EV_BREAK ? 1 : 2; P.team[i] = sim.evT[e];
+    }
+  }
+  sim.evN = 0;
+}
+function stepParticles(dt) {
+  for (let i = 0; i < P.n; i++) {
+    P.life[i] -= dt * 3.2;
+    if (P.life[i] <= 0) { const l = --P.n; for (const k of ["x", "y", "vx", "vy", "life", "kind", "team"]) P[k][i] = P[k][l]; i--; continue; }
+    P.x[i] += P.vx[i] * dt; P.y[i] += P.vy[i] * dt; P.vx[i] *= 0.94; P.vy[i] *= 0.94;
+  }
+}
+
+// ---------- game state ----------
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let sim, mode = "menu", inBattle = false, acc = 0, last = 0, selected = ALL, result = null;
+const cam = { x: 0, y: 0, z: 1, tz: 2.4 };
+const keys = new Set(), mouse = { x: 0, y: 0, l: false, r: false };
+
+function newSim(blue, red, opts) {
+  sim = createSim(blue, red, opts); acc = 0; P.n = 0; result = null;
+  allocBuffers();
+  $("map").width = 200; $("map").height = Math.round(200 * sim.H / sim.W);
+  mapImg = null;
+}
+function minZoom() { return Math.min(innerWidth / (sim.W + 80), innerHeight / (sim.H + 80)); }
+function startDemo() {
+  newSim(1000, 1000, { seed: 7, gap: 60, autoBlue: true });
+  for (let i = 0; i < 260; i++) sim.step(DT);
+  takeDead(); sim.evN = 0;
+}
+function startBattle() {
+  newSim(+$("blueN").value, +$("redN").value, { seed: (Math.random() * 2 ** 32) >>> 0, hero: true, archers: $("archN").value / 100, cavalry: $("cavN").value / 100, loadout: { ...loadout }, kits });
+  try { localStorage.setItem("battlesim.sizes", JSON.stringify(["blueN", "redN", "archN", "cavN"].map(k => $(k).value))); } catch {}
+  inBattle = true; selected = ALL; keys.clear(); mouse.l = mouse.r = false;
+  cam.x = sim.heroX; cam.y = sim.heroY; cam.z = minZoom(); cam.tz = 2.2;
+  setMode("play");
+  document.activeElement?.blur();
+  say("Red is marching. Give your orders: Q to charge, C for a shield wall.", 6);
+}
+function setMode(m) {
+  mode = m;
+  document.body.classList.toggle("playing", m === "play");
+  $("menu").hidden = m === "play";
+  if (m === "play") return;
+  rosterDirty = true;
+  $("gearNote").hidden = $("kitLater").hidden = !inBattle || !!result; $("kitNote").textContent = "";
+  $("resumeBtn").hidden = !(inBattle && !result);
+  $("startBtn").textContent = inBattle ? "New battle" : "Start battle";
+  if (result) {
+    $("title").textContent = result.won ? "Blue holds the field" : "Red holds the field";
+    $("blurb").textContent = `${result.left} ${result.won ? "blue" : "red"} soldiers still standing after ${result.time}. You killed ${result.kills} and fell ${result.falls} ${result.falls === 1 ? "time" : "times"}.`;
+  } else if (inBattle) { $("title").textContent = "Paused"; $("blurb").textContent = "The battle waits. Changing army sizes applies to a new battle."; }
+}
+let msgUntil = 0, rosterDirty = true;
+function say(t, secs) { $("msg").textContent = t; msgUntil = performance.now() + secs * 1000; }
+
+// ---------- input ----------
+const ORDERS = [
+  { code: "KeyQ", key: "Q", label: "Charge", order: CHARGE, state: "Charging" },
+  { code: "KeyE", key: "E", label: "Hold", order: HOLD, state: "Holding" },
+  { code: "KeyR", key: "R", label: "Follow me", order: FOLLOW, state: "Following you" },
+  { code: "KeyF", key: "F", label: "Form at cursor", order: MOVE, state: "Formed up" },
+  { code: "KeyC", key: "C", label: "Shield wall", order: WALL, state: "Shield wall" }
+];
+const toWorld = (sx, sy) => [cam.x + (sx - innerWidth / 2) / cam.z, cam.y + (sy - innerHeight / 2) / cam.z];
+let moveArmed = false;
+function placeAtCursor() {
+  const [wx, wy] = toWorld(mouse.x, mouse.y);
+  sim.command(BLUE, selected, MOVE, wx, wy);
+  const p = $("ping"); p.style.transform = `translate(${mouse.x}px,${mouse.y}px)`;
+  p.classList.remove("pulse"); void p.offsetWidth; p.classList.add("pulse");
+}
+function giveOrder(o, fromButton) {
+  moveArmed = false;
+  // The cursor is on the button itself, so wait for a click on the field.
+  if (o.order === MOVE && fromButton) { moveArmed = true; say("Click the field to choose where to form up.", 4); return; }
+  if (o.order === MOVE) placeAtCursor(); else sim.command(BLUE, selected, o.order);
+}
+function select(k, add) { selected = k === ND ? ALL : add ? (selected ^ (1 << k)) || 1 << k : 1 << k; }
+
+addEventListener("keydown", e => {
+  if (e.code === "Escape" && inBattle && !result) { setMode(mode === "play" ? "menu" : "play"); return; }
+  if (mode !== "play" || e.metaKey || e.ctrlKey) return;
+  if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault();
+  keys.add(e.code);
+  if (e.repeat) return;
+  if (/^Digit[1-6]$/.test(e.code)) select(+e.code[5] - 1, e.shiftKey);
+  const o = ORDERS.find(o => o.code === e.code); if (o) giveOrder(o);
+});
+addEventListener("keyup", e => { if (e.code === "Space" && mode === "play") e.preventDefault(); keys.delete(e.code); });
+addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+canvas.addEventListener("mousedown", e => {
+  mouse.x = e.clientX; mouse.y = e.clientY;
+  if (e.button === 0) { if (moveArmed) { moveArmed = false; placeAtCursor(); return; } mouse.l = true; }
+  if (e.button === 2) mouse.r = true;
+});
+addEventListener("mouseup", e => { if (e.button === 0) mouse.l = false; if (e.button === 2) mouse.r = false; });
+addEventListener("contextmenu", e => { if (mode === "play") e.preventDefault(); });
+canvas.addEventListener("wheel", e => { e.preventDefault(); if (mode === "play") cam.tz = Math.max(minZoom(), Math.min(6, cam.tz * Math.exp(-e.deltaY * 0.0015))); }, { passive: false });
+addEventListener("blur", () => { keys.clear(); mouse.l = mouse.r = false; if (mode === "play") setMode("menu"); });
+
+$("startBtn").onclick = startBattle;
+$("resumeBtn").onclick = () => setMode("play");
+$("pauseBtn").onclick = () => setMode("menu");
+for (const s of ["blue", "red"]) { const f = () => $(s + "Out").textContent = (+$(s + "N").value).toLocaleString("en"); $(s + "N").oninput = f; }
+try { const v = JSON.parse(localStorage.getItem("battlesim.sizes")); if (v) { $("blueN").value = v[0]; $("redN").value = v[1]; if (v[2]) $("archN").value = v[2]; if (v[3]) $("cavN").value = v[3]; } } catch {}
+for (const s of ["arch", "cav"]) $(s + "N").oninput = () => $(s + "Out").textContent = $(s + "N").value + "%";
+for (const s of ["blue", "red", "arch", "cav"]) $(s + "N").oninput();
+$("sizes").addEventListener("input", () => { rosterDirty = true; });
+
+// ---------- menu tabs and equipment ----------
+const TABS = ["Battle", "Troops", "Fighter", "Controls"];
+function showTab(name, focus) {
+  for (const t of TABS) {
+    const on = t === name, b = $("btn" + t);
+    b.setAttribute("aria-selected", on); b.tabIndex = on ? 0 : -1; $("tab" + t).hidden = !on;
+    if (on && focus) b.focus();
+  }
+  $("menu").classList.toggle("wide", name === "Troops");
+  rosterDirty = true;
+}
+TABS.forEach((t, i) => {
+  $("btn" + t).onclick = () => showTab(t);
+  $("btn" + t).onkeydown = e => { const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? TABS.length - 1 : 0; if (d) showTab(TABS[(i + d) % TABS.length], true); };
+});
+
+const PRESETS = {
+  Swordsman: { weapon: "sword", shield: "round", armour: "mail", helmet: "bare", mount: "foot" },
+  Spearman: { weapon: "spear", shield: "tower", armour: "mail", helmet: "kettle", mount: "foot" },
+  Archer: { weapon: "bow", shield: "none", armour: "cloth", helmet: "kettle", mount: "foot" },
+  Halberdier: { weapon: "halberd", shield: "none", armour: "scale", helmet: "sallet", mount: "foot" },
+  Crossbowman: { weapon: "crossbow", shield: "none", armour: "mail", helmet: "kettle", mount: "foot" },
+  Raider: { weapon: "hatchet", shield: "buckler", armour: "leather", helmet: "nasal", mount: "foot" },
+  Knight: { weapon: "mace", shield: "kite", armour: "plate", helmet: "great", mount: "barded" },
+  Lancer: { weapon: "spear", shield: "kite", armour: "scale", helmet: "nasal", mount: "warhorse" },
+  "Horse archer": { weapon: "bow", shield: "none", armour: "cloth", helmet: "bare", mount: "courser" }
+};
+let loadout = { ...DEFAULT_LOADOUT };
+try { loadout = { ...buildGear(JSON.parse(localStorage.getItem("battlesim.loadout"))).pick }; } catch {}
+const SLOT_NAMES = { weapon: "Weapon", shield: "Shield", armour: "Armour", helmet: "Helmet", mount: "Mount", crest: "Crest" };
+for (const name in PRESETS) {
+  const b = document.createElement("button"); b.className = "chip"; b.textContent = name; b.dataset.preset = name;
+  b.onclick = () => { loadout = { ...PRESETS[name], crest: loadout.crest }; refreshGear(); };
+  $("presets").append(b);
+}
+for (const slot in GEAR) {
+  const f = document.createElement("fieldset");
+  f.innerHTML = `<legend>${SLOT_NAMES[slot]}</legend><div class="chips"></div><p id="note-${slot}"></p>`;
+  for (const key in GEAR[slot]) {
+    const it = GEAR[slot][key], l = document.createElement("label");
+    l.className = "pick"; l.innerHTML = `<input type="radio" name="${slot}" id="${slot}-${key}" value="${key}"><span class="chip">${it.css ? `<i style="background:${it.css}"></i>` : ""}${it.name}</span>`;
+    l.firstChild.onchange = () => { loadout[slot] = key; refreshGear(); };
+    f.lastChild.previousSibling.append(l);
+  }
+  $("slots").append(f);
+}
+function refreshGear() {
+  const g = buildGear(loadout), w = g.weapon;
+  loadout = { ...g.pick };
+  for (const slot in GEAR) {
+    $(`${slot}-${loadout[slot]}`).checked = true;
+    $("note-" + slot).textContent = GEAR[slot][loadout[slot]].note || "";
+  }
+  for (const key in GEAR.shield) if (key !== "none") $("shield-" + key).disabled = !!w.twoHanded;
+  if (w.twoHanded) $("note-shield").textContent = `The ${w.name.toLowerCase()} needs both hands. You can still parry blades from straight ahead.`;
+  for (const b of $("presets").children) b.setAttribute("aria-pressed", Object.entries(PRESETS[b.dataset.preset]).every(([k, v]) => loadout[k] === v));
+  const m = MISSILES[w.type], base = m ? [m.dmg * w.power, (m.dmg + m.vary) * w.power].map(Math.round) : [w.dmg, w.dmg + w.vary];
+  const stats = { Health: g.hp, Speed: Math.round(g.speed), Damage: base.join("\u2013"), [w.ammo ? "Range" : "Reach"]: w.range || w.reach, "Melee taken": Math.round(g.vsMelee * 100) + "%", "Missiles taken": Math.round(g.vsMissile * 100) + "%" };
+  $("stats").innerHTML = Object.entries(stats).map(([k, v]) => `<div><dt>${k}</dt><dd class="num">${v}</dd></div>`).join("");
+  if (sim) sim.loadout = { ...loadout };
+  try { localStorage.setItem("battlesim.loadout", JSON.stringify(loadout)); } catch {}
+}
+refreshGear();
+
+// ---------- troops: what each unit carries, and where it stands ----------
+const SIDES = ["blue", "red"], noKits = () => SIDES.map(() => UNITS.map(() => ({}))); // an empty slot means mixed
+let planKind = -1, side = 0, kits = noKits();
+try { const v = JSON.parse(localStorage.getItem("battlesim.kits")); if (v) kits = SIDES.map((_, t) => UNITS.map((_, u) => Object.fromEntries(KIT_SLOTS.filter(s => GEAR[s][v[t]?.[u]?.[s]]).map(s => [s, v[t][u][s]])))); } catch {}
+const cards = UNITS.map((U, u) => {
+  const el = document.createElement("article");
+  el.innerHTML = `<canvas role="img" aria-label="${U.name} seen from above"></canvas><div class="info"><header><h3>${U.name}</h3><span class="num"><span class="b"></span> &nbsp;<span class="r"></span></span></header>
+    <p>${U.role}</p><div class="kit">${KIT_SLOTS.map(s => `<label for="kit-${u}-${s}">${SLOT_NAMES[s]}<select id="kit-${u}-${s}"><option value="">${new Set(U.issue[s]).size > 1 ? "Mixed" : `${GEAR[s][U.issue[s][0]].name} (usual)`}</option>${Object.entries(GEAR[s]).map(([k, it]) => `<option value="${k}">${it.name}</option>`).join("")}</select></label>`).join("")}</div>
+    <p class="mix"></p><dl class="nums"></dl></div>`;
+  $("units").append(el);
+  for (const s of KIT_SLOTS) $(`kit-${u}-${s}`).onchange = e => { if (e.target.value) kits[side][u][s] = e.target.value; else delete kits[side][u][s]; saveKits(); };
+  return { canvas: el.querySelector("canvas"), counts: [el.querySelector(".b"), el.querySelector(".r")], mix: el.querySelector(".mix"), nums: el.querySelector(".nums"), looks: [] };
+});
+function saveKits() { try { localStorage.setItem("battlesim.kits", JSON.stringify(kits)); } catch {} refreshKits(); rosterDirty = true; }
+// Fills the unit cards for the chosen side. Numbers cover the whole unit, so a mixed one shows a range.
+function refreshKits() {
+  SIDES.forEach((s, t) => $(s + "Kit").setAttribute("aria-pressed", t === side));
+  $("copyKit").textContent = `Give ${SIDES[1 - side]} the same`;
+  cards.forEach((card, u) => {
+    const choice = kits[side][u], seen = new Map();
+    for (let n = 0; n < 240; n++) { const g = buildGear(pickKit(u, choice, n), u), k = Object.values(g.pick).join(); if (!seen.has(k)) seen.set(k, g); }
+    const all = card.looks = [...seen.values()];
+    const noShield = all.every(g => g.weapon.twoHanded);
+    for (const s of KIT_SLOTS) $(`kit-${u}-${s}`).value = choice[s] || "";
+    $(`kit-${u}-shield`).disabled = noShield;
+    const kinds = s => [...new Set(all.map(g => GEAR[s][g.pick[s]].name.toLowerCase()))].join(", ");
+    const mixed = KIT_SLOTS.filter(s => !choice[s] && new Set(all.map(g => g.pick[s])).size > 1);
+    card.mix.textContent = [noShield ? "Both hands are on the weapon, so no shield." : "", ...mixed.map(s => `${SLOT_NAMES[s]}: ${kinds(s)}.`)].join(" ").trim();
+    const span = (lo, hi = lo, unit = "") => { const a = Math.round(Math.min(...all.map(lo))), b = Math.round(Math.max(...all.map(hi))); return (a === b ? a : `${a}\u2013${b}`) + unit; };
+    const shoots = all.every(g => g.ranged), nums = { Health: span(g => g.hp), Speed: span(g => g.speed), Damage: span(g => g.melee.dmg, g => g.melee.dmg + g.melee.vary), Reach: span(g => g.melee.reach),
+      ...(shoots && { Missile: span(g => MISSILES[g.ranged.type].dmg, g => MISSILES[g.ranged.type].dmg + MISSILES[g.ranged.type].vary), Range: span(g => g.ranged.range), Shots: span(g => g.ranged.ammo) }),
+      "Melee taken": span(g => g.vsMelee * 100, undefined, "%"), "Missiles taken": span(g => g.vsMissile * 100, undefined, "%") };
+    card.nums.innerHTML = Object.entries(nums).map(([k, v]) => `<div><dt>${k}</dt><dd class="num">${v}</dd></div>`).join("");
+  });
+}
+SIDES.forEach((s, t) => $(s + "Kit").onclick = () => { side = t; refreshKits(); });
+$("copyKit").onclick = () => { kits[1 - side] = kits[side].map(k => ({ ...k })); saveKits(); $("kitNote").textContent = `${side ? "Blue" : "Red"} now has the same equipment.`; };
+$("resetKit").onclick = () => { kits[side] = noKits()[0]; saveKits(); $("kitNote").textContent = `${side ? "Red" : "Blue"} is back to mixed equipment.`; };
+refreshKits();
+for (const [kind, name] of [[-1, "Everyone"], ...UNITS.map((U, u) => [u, U.name])]) {
+  const b = document.createElement("button"); b.className = "chip"; b.textContent = name; b.setAttribute("aria-pressed", kind === planKind);
+  b.onclick = () => { planKind = kind; for (const c of $("planPick").children) c.setAttribute("aria-pressed", c === b); rosterDirty = true; };
+  $("planPick").append(b);
+}
+// Before a battle this lays out the armies chosen with the sliders; when paused it shows the battle itself.
+function drawRoster() {
+  rosterDirty = false;
+  const live = inBattle && !result;
+  const R = live ? sim : createSim(+$("blueN").value, +$("redN").value, { hero: true, archers: $("archN").value / 100, cavalry: $("cavN").value / 100, kits });
+  $("planTitle").textContent = live ? "Where everyone stands now" : "Starting positions";
+  $("planNote").textContent = live ? "The battle you paused. The gold ring is you." : "For the army sizes you have chosen. The gold ring is you, 1 to 3 are your infantry, 4 your archers and 5 your cavalry.";
+  const n = [0, 1].map(() => UNITS.map(() => 0));
+  let x0 = 1e9, x1 = 0, y0 = 1e9, y1 = 0;
+  for (let q = 0; q < R.nLive; q++) {
+    const i = R.live[q]; if (i !== R.hero) n[R.team[i]][R.kind[i]]++;
+    x0 = Math.min(x0, R.x[i]); x1 = Math.max(x1, R.x[i]); y0 = Math.min(y0, R.y[i]); y1 = Math.max(y1, R.y[i]);
+  }
+  cards.forEach((card, u) => card.counts.forEach((el, t) => { el.textContent = `${n[t][u].toLocaleString("en")} ${t ? "red" : "blue"}`; }));
+  const c = $("plan"), dpr = Math.min(devicePixelRatio || 1, 2), w = c.width = Math.round(c.clientWidth * dpr), h = c.height = Math.round(c.clientHeight * dpr), g = c.getContext("2d");
+  const k = Math.min(w / (x1 - x0 + 60), h / (y1 - y0 + 60)), at = (x, y) => [w / 2 + (x - (x0 + x1) / 2) * k, h / 2 + (y - (y0 + y1) / 2) * k];
+  const size = Math.max(1.5, 9 * k);
+  for (const lit of [false, true]) for (let t = 0; t < 2; t++) {
+    g.fillStyle = lit ? (t ? "#cf3a2c" : "#1f5fcf") : (t ? "#e3bcb7" : "#b6c6e2");
+    for (let q = 0; q < R.nLive; q++) {
+      const i = R.live[q]; if (R.team[i] !== t || (planKind < 0 || R.kind[i] === planKind) !== lit) continue;
+      const [px, py] = at(R.x[i], R.y[i]);
+      if (R.kit[i].mounted) { g.save(); g.translate(px, py); g.rotate(R.ang[i]); g.fillRect(-size * 1.1, -size * 0.45, size * 2.2, size * 0.9); g.restore(); }
+      else g.fillRect(px - size / 2, py - size / 2, size, size);
+    }
+  }
+  g.font = `700 ${15 * dpr}px "Barlow Condensed", sans-serif`; g.textAlign = "center"; g.textBaseline = "middle";
+  for (let d = 0; d < ND; d++) if (R.divs[d].n) {
+    const [px, py] = at(R.divs[d].cx, R.divs[d].cy), b = 9 * dpr;
+    g.fillStyle = "#1d2730"; g.fillRect(px - b, py - b, 2 * b, 2 * b); g.fillStyle = "#fff"; g.fillText(d + 1, px, py + dpr);
+  }
+  if (R.hero >= 0) { const [px, py] = at(R.heroX, R.heroY); g.strokeStyle = "#1d2730"; g.lineWidth = 5 * dpr; g.beginPath(); g.arc(px, py, 6 * dpr, 0, 7); g.stroke(); g.strokeStyle = "#eda80d"; g.lineWidth = 3 * dpr; g.stroke(); }
+}
+addEventListener("resize", () => { rosterDirty = true; });
+
+const divEls = ["Left", "Centre", "Right", "Archers", "Cavalry"].map((n, k) => {
+  const b = document.createElement("button");
+  b.innerHTML = `<b>${k + 1} ${n}</b><span class="n num"></span><small></small>`;
+  b.onclick = e => { select(k, e.shiftKey); b.blur(); };
+  $("divs").append(b);
+  const tag = document.createElement("div"); tag.className = "tag"; tag.textContent = k + 1; $("tags").append(tag);
+  return { b, n: b.querySelector(".n"), s: b.querySelector("small"), tag };
+});
+for (const o of ORDERS) {
+  const b = document.createElement("button"); b.className = "plain"; b.innerHTML = `<kbd>${o.key}</kbd> ${o.label}`;
+  b.onclick = () => { giveOrder(o, true); b.blur(); };
+  $("orders").append(b);
+}
+
+// ---------- drawing ----------
+function takeDead() {
+  if (!sim.dead.length) return;
+  const n = sim.dead.length, a = new Float32Array(n * STRIDE);
+  sim.dead.forEach((i, k) => a.set([sim.x[i], sim.y[i], sim.ang[i] + 2 + (i % 7) * .3, CFG.radius, DEAD + 16 * sim.team[i] + sim.kit[i].spent, 0, 0, 0], k * STRIDE));
+  gl.bindBuffer(gl.ARRAY_BUFFER, deadBuf); gl.bufferSubData(gl.ARRAY_BUFFER, deadCount * STRIDE * 4, a);
+  deadCount += n; sim.dead.length = 0;
+}
+function draw(alpha) {
+  const dpr = Math.min(devicePixelRatio || 1, 2), w = Math.round(innerWidth * dpr), h = Math.round(innerHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  const sx = 2 * cam.z / innerWidth, sy = -2 * cam.z / innerHeight, pxs = 1 / (cam.z * dpr);
+  gl.useProgram(gprog); gl.uniform4f(gloc.cam, cam.x, cam.y, sx, sy); gl.uniform1f(gloc.px, pxs); gl.uniform2f(gloc.size, sim.W, sim.H);
+  gl.bindVertexArray(groundVao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  const hw = innerWidth / cam.z / 2 + 24, hh = innerHeight / cam.z / 2 + 24;
+  let o = 0, n = 0;
+  const put = i => {
+    const x = sim.px[i] + (sim.x[i] - sim.px[i]) * alpha, y = sim.py[i] + (sim.y[i] - sim.py[i]) * alpha;
+    if (x < cam.x - hw || x > cam.x + hw || y < cam.y - hh || y > cam.y + hh) return;
+    const hero = i === sim.hero;
+    inst[o] = x; inst[o + 1] = y; inst[o + 2] = sim.ang[i]; inst[o + 3] = hero ? CFG.heroRadius : CFG.radius;
+    inst[o + 4] = sim.state[i] + 16 * sim.team[i] + (sim.ammo[i] ? sim.kit[i].code : sim.kit[i].spent);
+    inst[o + 5] = sim.dur[i] > 0 ? Math.max(0, Math.min(1, 1 - sim.timer[i] / sim.dur[i])) : 0;
+    inst[o + 6] = Math.max(0, sim.hp[i] / sim.maxHp[i]);
+    if (hero) inst[o + 6] = sim.heroRide - sim.ang[i]; // the horse's heading relative to the rider
+    inst[o + 7] = sim.flash[i];
+    o += STRIDE; n++;
+  };
+  for (let q = 0; q < sim.nLive; q++) if (sim.live[q] !== sim.hero) put(sim.live[q]);
+  if (sim.hero >= 0) put(sim.hero);
+  const soldiers = n, M = sim.missiles;
+  for (let k = 0; k < M.n; k++) {
+    const back = (1 - alpha) * DT, x = M.x[k] - M.vx[k] * back, y = M.y[k] - M.vy[k] * back;
+    if (x < cam.x - hw || x > cam.x + hw || y < cam.y - hh || y > cam.y + hh) continue;
+    inst[o] = x; inst[o + 1] = y; inst[o + 2] = Math.atan2(M.vy[k], M.vx[k]);
+    inst[o + 3] = CFG.radius * (1 + (M.type[k] === ARROW || M.type[k] === BOLT ? 0.6 : 0.2) * Math.sin(Math.PI * M.life[k] / M.dur[k])); // larger at the top of its arc
+    inst[o + 4] = FLY + M.type[k] + 16 * M.team[k]; inst[o + 6] = inst[o + 7] = 0; inst[o + 5] = M.type[k] === HATCHET ? M.life[k] * 22 : 0; // axes tumble
+    o += STRIDE; n++;
+  }
+  for (let i = 0; i < P.n; i++) {
+    inst[o] = P.x[i]; inst[o + 1] = P.y[i]; inst[o + 2] = 0; inst[o + 3] = 0.5 + P.life[i] * 0.9;
+    inst[o + 4] = SPARK + 16 * P.team[i]; inst[o + 5] = P.life[i]; inst[o + 6] = 0; inst[o + 7] = P.kind[i];
+    o += STRIDE; n++;
+  }
+  gl.useProgram(prog); gl.uniform4f(loc.cam, cam.x, cam.y, sx, sy); gl.uniform1f(loc.px, pxs);
+  if (deadCount) { gl.bindVertexArray(deadVao); gl.drawArraysInstanced(gl.TRIANGLES, 0, PART_COUNT * 6, deadCount); }
+  gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst, 0, o);
+  gl.bindVertexArray(vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, PART_COUNT * 6, n);
+  return soldiers;
+}
+
+let mapImg = null;
+function drawMap() {
+  const c = $("map"), g = c.getContext("2d"), w = c.width, h = c.height;
+  if (!mapImg) mapImg = g.createImageData(w, h);
+  const px = new Uint32Array(mapImg.data.buffer); px.fill(0xffe8ece8);
+  const kx = w / sim.W, ky = h / sim.H;
+  for (let q = 0; q < sim.nLive; q++) { const i = sim.live[q]; px[((sim.y[i] * ky) | 0) * w + ((sim.x[i] * kx) | 0)] = sim.team[i] ? 0xff2c3acf : 0xffcf5f1f; }
+  g.putImageData(mapImg, 0, 0);
+  g.strokeStyle = "#51606b"; g.lineWidth = 1;
+  g.strokeRect((cam.x - innerWidth / cam.z / 2) * kx, (cam.y - innerHeight / cam.z / 2) * ky, innerWidth / cam.z * kx, innerHeight / cam.z * ky);
+  if (sim.hero >= 0) { g.fillStyle = "#e2a100"; g.beginPath(); g.arc(sim.heroX * kx, sim.heroY * ky, 3, 0, 7); g.fill(); }
+}
+
+const perf = { frames: 0, t: 0, sim: 0, steps: 0 };
+function updateHud(now) {
+  const [b, r] = sim.count;
+  $("nBlue").textContent = b.toLocaleString("en"); $("nRed").textContent = r.toLocaleString("en");
+  $("barBlue").style.transform = `scaleX(${b / Math.max(1, b + r)})`;
+  const h = sim.hero;
+  $("hp").style.transform = `scaleX(${h < 0 ? 0 : Math.max(0, sim.hp[h] / sim.maxHp[h])})`;
+  $("st").style.transform = `scaleX(${h < 0 ? 0 : Math.max(0, sim.stam[h] / CFG.stamina)})`;
+  const W = sim.gear.ranged;
+  $("ammo").hidden = !W; if (W) $("ammo").textContent = `${h < 0 ? 0 : sim.ammo[h]} ${{ [ARROW]: "arrows", [JAVELIN]: "javelins", [BOLT]: "bolts", [HATCHET]: "axes" }[W.type]} left`;
+  $("st").classList.toggle("low", h >= 0 && sim.stam[h] < 25);
+  $("kills").textContent = `${sim.heroKills} ${sim.heroKills === 1 ? "kill" : "kills"}`;
+  divEls.forEach((d, k) => {
+    const D = sim.divs[k];
+    d.b.classList.toggle("on", !!(selected >> k & 1)); d.b.setAttribute("aria-pressed", !!(selected >> k & 1));
+    d.n.textContent = D.n; d.s.textContent = D.n ? (k === 3 && D.order === CHARGE ? "Advancing" : ORDERS.find(o => o.order === D.order).state) : "None left";
+  });
+  if (now > msgUntil) $("msg").textContent = "";
+  drawMap();
+}
+
+let hudAt = 0, heroWas = -1, endAt = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.1, (now - last) / 1000 || 0); last = now;
+  if (gl.isContextLost()) return;
+  const running = mode === "play" || !inBattle || result;
+  if (mode === "play") {
+    const I = sim.input;
+    I.mx = (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0);
+    I.my = (keys.has("KeyS") || keys.has("ArrowDown") ? 1 : 0) - (keys.has("KeyW") || keys.has("ArrowUp") ? 1 : 0);
+    const [wx, wy] = toWorld(mouse.x, mouse.y);
+    I.tx = wx; I.ty = wy;
+    I.aim = Math.atan2(wy - sim.heroY, wx - sim.heroX); I.attack = mouse.l; I.block = mouse.r || keys.has("Space");
+  }
+  if (running) {
+    acc += dt; let n = 0; const t0 = performance.now();
+    while (acc >= DT && n < 4) { sim.step(DT); acc -= DT; n++; }
+    if (acc > DT) acc = 0; // too slow to keep up: slow the battle instead of spiralling
+    perf.sim += performance.now() - t0; perf.steps += n;
+    takeDead(); consumeEvents(); stepParticles(dt);
+  }
+
+  if (mode === "play") {
+    if (sim.hero !== heroWas) {
+      if (sim.hero < 0) say("You fell. Another soldier is taking up your banner.", 1.6);
+      else if (sim.promotions) say("You are back in the fight.", 1.8);
+      heroWas = sim.hero;
+    }
+    const mz = minZoom(); cam.tz = Math.max(cam.tz, mz);
+    const k = 1 - Math.exp(-dt * 7); cam.z += (cam.tz - cam.z) * k;
+    const wide = Math.max(0, Math.min(1, (cam.z - mz) / (mz * 0.6)));   // ease to field centre when zoomed right out
+    const lx = sim.heroX + (mouse.x - innerWidth / 2) / cam.z * 0.15, ly = sim.heroY + (mouse.y - innerHeight / 2) / cam.z * 0.15;
+    cam.x += (sim.W / 2 + (lx - sim.W / 2) * wide - cam.x) * k; cam.y += (sim.H / 2 + (ly - sim.H / 2) * wide - cam.y) * k;
+    if (!result && (sim.count[0] === 0 || sim.count[1] === 0)) {
+      const s = Math.floor(sim.time);
+      result = { won: sim.count[1] === 0, left: sim.count[0] + sim.count[1], time: `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`, kills: sim.heroKills, falls: sim.promotions + (sim.hero < 0 ? 1 : 0) };
+      endAt = now + 1500;
+    }
+    if (result && now > endAt) setMode("menu");
+  } else if (!inBattle) {
+    const side = innerWidth > 800 ? $("menu").offsetWidth : 0;
+    cam.z = Math.max(0.9, minZoom() * 1.5); cam.x = sim.W / 2 - side / 2 / cam.z; cam.y = sim.H / 2;
+    if (sim.count[0] === 0 || sim.count[1] === 0) startDemo();
+  }
+
+  if (mode !== "play" && !$("tabFighter").hidden) drawPreview(now);
+  if (mode !== "play" && !$("tabTroops").hidden) {
+    if (rosterDirty) drawRoster();
+    for (const card of cards) { const g = card.looks[Math.floor(now / 2500) % card.looks.length]; drawFigure(card.canvas, now, 4.2, !!g.ranged, st => st + 16 * side + g.code, false); }
+  }
+  const drawn = draw(running ? Math.min(1, acc / DT) : 1);
+  const aiming = mode === "play" && sim.hero >= 0 && sim.ammo[sim.hero] > 0;
+  $("reticle").hidden = !aiming;
+  if (aiming) {
+    const [lx, ly] = sim.landing(...toWorld(mouse.x, mouse.y));
+    $("reticle").style.transform = `translate(${(lx - cam.x) * cam.z + innerWidth / 2}px,${(ly - cam.y) * cam.z + innerHeight / 2}px)`;
+  }
+  if (mode === "play") {
+    divEls.forEach((d, k) => {
+      const D = sim.divs[k]; d.tag.hidden = !D.n || Math.hypot(D.cx - sim.heroX, D.cy - sim.heroY) * cam.z < 60;
+      if (D.n) d.tag.style.transform = `translate(${(D.cx - cam.x) * cam.z + innerWidth / 2}px,${(D.cy - cam.y) * cam.z + innerHeight / 2}px) translate(-50%,-50%)`;
+    });
+    if (now - hudAt > 100) { hudAt = now; updateHud(now); }
+  }
+  perf.frames++;
+  if (now - perf.t > 500) {
+    $("perf").textContent = `${Math.round(perf.frames * 1000 / (now - perf.t))} fps, ${(perf.sim / Math.max(1, perf.steps)).toFixed(1)} ms per step, ${drawn.toLocaleString("en")} on screen`;
+    perf.t = now; perf.frames = perf.sim = perf.steps = 0;
+  }
+}
+
+gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" });
+if (!gl) {
+  $("blurb").textContent = "This game needs WebGL2, which your browser has turned off or does not support. Try a current version of Chrome, Firefox, Edge or Safari with hardware acceleration on.";
+  $("startBtn").disabled = true;
+} else {
+  canvas.addEventListener("webglcontextlost", e => e.preventDefault());
+  canvas.addEventListener("webglcontextrestored", () => { initGL(); allocBuffers(); });
+  initGL(); startDemo(); requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
