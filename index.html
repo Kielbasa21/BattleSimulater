@@ -286,16 +286,24 @@ const SHORT_SWORD = { ...SIDEARM, dmg: 42, vary: 26, reach: 22.5, windup: 0.16, 
 // Units. issue lists what the quartermaster hands out when a slot is left mixed; repeats make an item more common.
 const UNITS = [
   { name: "Men-at-arms", hp: 100, role: "The core of the line, behind the spears. Steady all round.",
+    stats: { str: 10, agi: 10, end: 10, vit: 10 },
     issue: { weapon: ["sword", "sword", "sword", "mace", "axe"], shield: ["round", "kite", "round"], armour: ["mail", "leather", "scale", "mail", "plate"], helmet: ["nasal", "kettle", "sallet", "great"], mount: ["foot"] } },
   { name: "Spearmen", hp: 100, role: "Front rank. They outreach swords and stop a horse that comes head on.",
+    stats: { str: 10, agi: 9, end: 11, vit: 10 },
     issue: { weapon: ["spear", "spear", "spear", "halberd"], shield: ["round", "tower", "kite"], armour: ["mail", "leather", "cloth", "scale"], helmet: ["kettle", "nasal", "hood"], mount: ["foot"] } },
   { name: "Skirmishers", hp: 90, role: "Rear ranks. They throw at close range, then draw swords.",
+    stats: { str: 9, agi: 12, end: 11, vit: 8 },
     issue: { weapon: ["javelin", "javelin", "hatchet"], shield: ["buckler", "round"], armour: ["leather", "cloth"], helmet: ["hood", "bare", "nasal"], mount: ["foot"] } },
   { name: "Archers", hp: 70, role: "Behind the infantry, shooting over it. Weak up close.",
+    stats: { str: 8, agi: 12, end: 9, vit: 8 },
     issue: { weapon: ["bow", "bow", "bow", "crossbow"], shield: ["none"], armour: ["cloth", "leather"], helmet: ["hood", "bare", "kettle"], mount: ["foot"] } },
   { name: "Cavalry", hp: 100, role: "On one wing. Hits hardest at full gallop into a side, a back or archers. Keep it away from spears.",
+    stats: { str: 12, agi: 10, end: 11, vit: 11 },
     issue: { weapon: ["sword", "sword", "spear", "mace"], shield: ["kite", "round"], armour: ["mail", "scale", "plate"], helmet: ["nasal", "great", "sallet"], mount: ["courser", "warhorse", "warhorse", "barded"] } }
 ];
+const TIER_NAMES = ["Recruit", "Professional", "Veteran"];
+const TIER_MULT = [1.0, 1.25, 1.5];
+const HERO_STATS = { str: 15, agi: 15, end: 15, vit: 15 }; // Veteran tier
 const KIT_SLOTS = ["weapon", "shield", "armour", "helmet", "mount"];
 // The equipment of soldier number n of a unit. Both armies draw the same sequence, so equal choices give equal armies.
 function pickKit(unit, choice, n) {
@@ -900,8 +908,21 @@ function refreshGear() {
   for (const key in GEAR.shield) if (key !== "none") $("shield-" + key).disabled = !!w.twoHanded;
   if (w.twoHanded) $("note-shield").textContent = `The ${w.name.toLowerCase()} needs both hands. You can still parry blades from straight ahead.`;
   for (const b of $("presets").children) b.setAttribute("aria-pressed", Object.entries(PRESETS[b.dataset.preset]).every(([k, v]) => loadout[k] === v));
-  const m = MISSILES[w.type], base = m ? [m.dmg * w.power, (m.dmg + m.vary) * w.power].map(Math.round) : [w.dmg, w.dmg + w.vary];
-  const stats = { Health: g.hp, Speed: Math.round(g.speed), Damage: base.join("\u2013"), [w.ammo ? "Range" : "Reach"]: w.range || w.reach, "Melee taken": Math.round(g.vsMelee * 100) + "%", "Missiles taken": Math.round(g.vsMissile * 100) + "%" };
+  const m = MISSILES[w.type], strMul = HERO_STATS.str / 10, base = m ? [m.dmg * w.power * strMul, (m.dmg + m.vary) * w.power * strMul].map(Math.round) : [w.dmg * strMul, (w.dmg + w.vary) * strMul].map(Math.round);
+  const stats = {
+    Health: Math.round(g.hp * HERO_STATS.vit / 10),
+    Stamina: Math.round(CFG.stamina * HERO_STATS.end / 10),
+    Speed: Math.round(g.speed),
+    Damage: base.join("\u2013"),
+    [w.ammo ? "Range" : "Reach"]: w.range || w.reach,
+    "Melee taken": Math.round(g.vsMelee * 100) + "%",
+    "Missiles taken": Math.round(g.vsMissile * 100) + "%",
+    Tier: "Veteran",
+    Strength: HERO_STATS.str,
+    Agility: HERO_STATS.agi,
+    Endurance: HERO_STATS.end,
+    Vitality: HERO_STATS.vit
+  };
   $("stats").innerHTML = Object.entries(stats).map(([k, v]) => `<div><dt>${k}</dt><dd class="num">${v}</dd></div>`).join("");
   if (sim) sim.loadout = { ...loadout };
   try { localStorage.setItem("battlesim.loadout", JSON.stringify(loadout)); } catch {}
@@ -915,7 +936,7 @@ try { const v = JSON.parse(localStorage.getItem("battlesim.kits")); if (v) kits 
 const cards = UNITS.map((U, u) => {
   const el = document.createElement("article");
   el.innerHTML = `<canvas role="img" aria-label="${U.name} seen from above"></canvas><div class="info"><header><h3>${U.name}</h3><span class="num"><span class="b"></span> &nbsp;<span class="r"></span></span></header>
-    <p>${U.role}</p><div class="kit">${KIT_SLOTS.map(s => `<label for="kit-${u}-${s}">${SLOT_NAMES[s]}<select id="kit-${u}-${s}"><option value="">${new Set(U.issue[s]).size > 1 ? "Mixed" : `${GEAR[s][U.issue[s][0]].name} (usual)`}</option>${Object.entries(GEAR[s]).map(([k, it]) => `<option value="${k}">${it.name}</option>`).join("")}</select></label>`).join("")}</div>
+    <p>${U.role} Tiers: Recruit (1×), Professional (1.25×), Veteran (1.5×).</p><div class="kit">${KIT_SLOTS.map(s => `<label for="kit-${u}-${s}">${SLOT_NAMES[s]}<select id="kit-${u}-${s}"><option value="">${new Set(U.issue[s]).size > 1 ? "Mixed" : `${GEAR[s][U.issue[s][0]].name} (usual)`}</option>${Object.entries(GEAR[s]).map(([k, it]) => `<option value="${k}">${it.name}</option>`).join("")}</select></label>`).join("")}</div>
     <p class="mix"></p><dl class="nums"></dl></div>`;
   $("units").append(el);
   for (const s of KIT_SLOTS) $(`kit-${u}-${s}`).onchange = e => { if (e.target.value) kits[side][u][s] = e.target.value; else delete kits[side][u][s]; saveKits(); };
@@ -937,9 +958,19 @@ function refreshKits() {
     const mixed = KIT_SLOTS.filter(s => !choice[s] && new Set(all.map(g => g.pick[s])).size > 1);
     card.mix.textContent = [noShield ? "Both hands are on the weapon, so no shield." : "", ...mixed.map(s => `${SLOT_NAMES[s]}: ${kinds(s)}.`)].join(" ").trim();
     const span = (lo, hi = lo, unit = "") => { const a = Math.round(Math.min(...all.map(lo))), b = Math.round(Math.max(...all.map(hi))); return (a === b ? a : `${a}\u2013${b}`) + unit; };
-    const shoots = all.every(g => g.ranged), nums = { Health: span(g => g.hp), Speed: span(g => g.speed), Damage: span(g => g.melee.dmg, g => g.melee.dmg + g.melee.vary), Reach: span(g => g.melee.reach),
-      ...(shoots && { Missile: span(g => MISSILES[g.ranged.type].dmg, g => MISSILES[g.ranged.type].dmg + MISSILES[g.ranged.type].vary), Range: span(g => g.ranged.range), Shots: span(g => g.ranged.ammo) }),
-      "Melee taken": span(g => g.vsMelee * 100, undefined, "%"), "Missiles taken": span(g => g.vsMissile * 100, undefined, "%") };
+    const bs = UNITS[u].stats, statSpan = v => `${Math.round(v * TIER_MULT[0])}\u2013${Math.round(v * TIER_MULT[2])}`;
+    const strLo = bs.str * TIER_MULT[0] / 10, strHi = bs.str * TIER_MULT[2] / 10;
+    const vitLo = bs.vit * TIER_MULT[0] / 10, vitHi = bs.vit * TIER_MULT[2] / 10;
+    const shoots = all.every(g => g.ranged), nums = {
+      Health: span(g => g.hp * vitLo, g => g.hp * vitHi),
+      Stamina: `${Math.round(CFG.stamina * bs.end * TIER_MULT[0] / 10)}\u2013${Math.round(CFG.stamina * bs.end * TIER_MULT[2] / 10)}`,
+      Speed: span(g => g.speed),
+      Damage: span(g => g.melee.dmg * strLo, g => (g.melee.dmg + g.melee.vary) * strHi),
+      Reach: span(g => g.melee.reach),
+      ...(shoots && { Missile: span(g => MISSILES[g.ranged.type].dmg * strLo, g => (MISSILES[g.ranged.type].dmg + MISSILES[g.ranged.type].vary) * strHi), Range: span(g => g.ranged.range), Shots: span(g => g.ranged.ammo) }),
+      "Melee taken": span(g => g.vsMelee * 100, undefined, "%"), "Missiles taken": span(g => g.vsMissile * 100, undefined, "%"),
+      STR: statSpan(bs.str), AGI: statSpan(bs.agi), END: statSpan(bs.end), VIT: statSpan(bs.vit)
+    };
     card.nums.innerHTML = Object.entries(nums).map(([k, v]) => `<div><dt>${k}</dt><dd class="num">${v}</dd></div>`).join("");
   });
 }
