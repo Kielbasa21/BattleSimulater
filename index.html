@@ -335,745 +335,161 @@ function buildGear(choice, unit = -1) {
   };
 }
 
+let wasm = null;
+const SLOT_KEYS = {
+  weapon: Object.keys(GEAR.weapon),
+  shield: Object.keys(GEAR.shield),
+  armour: Object.keys(GEAR.armour),
+  helmet: Object.keys(GEAR.helmet),
+  mount: Object.keys(GEAR.mount),
+  crest: Object.keys(GEAR.crest)
+};
+const LOADOUT_SLOTS = ["weapon", "shield", "armour", "helmet", "mount", "crest"];
+
+function encodeLoadout(l) {
+  const out = new Uint8Array(6);
+  for (let s = 0; s < 6; s++) {
+    const slot = LOADOUT_SLOTS[s];
+    const idx = SLOT_KEYS[slot].indexOf(l?.[slot] ?? DEFAULT_LOADOUT[slot]);
+    out[s] = idx >= 0 ? idx : SLOT_KEYS[slot].indexOf(DEFAULT_LOADOUT[slot]);
+  }
+  return out;
+}
+function encodeKits(kitsArr) {
+  const out = new Int8Array(2 * ND * 5);
+  out.fill(-1);
+  if (!kitsArr) return out;
+  for (let t = 0; t < 2; t++) for (let u = 0; u < ND; u++) {
+    const c = kitsArr[t]?.[u]; if (!c) continue;
+    for (let s = 0; s < 5; s++) {
+      const k = c[KIT_SLOTS[s]];
+      if (k) { const idx = SLOT_KEYS[KIT_SLOTS[s]].indexOf(k); if (idx >= 0) out[(t * ND + u) * 5 + s] = idx; }
+    }
+  }
+  return out;
+}
+
 function createSim(nBlue, nRed, opts = {}) {
-  let seed = (opts.seed ?? 1) >>> 0;
-  const rnd = () => {
-    seed = (seed + 0x6D2B79F5) >>> 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-  const N = nBlue + nRed;
-  const F = () => new Float32Array(N), U = () => new Uint8Array(N);
-  const x = F(), y = F(), px = F(), py = F(), vx = F(), vy = F(), ang = F(), hp = F(), stam = F();
-  const timer = F(), dur = F(), cd = F(), flash = F(), slotX = F(), slotY = F(), pushX = F(), pushY = F(), lastHit = F();
-  // A body is a circle of radius rad, or for horses a capsule: that circle swept half units either way along (headX, headY).
-  const half = F(), headX = F(), headY = F(), invMass = F(), startX = F(), startY = F();
-  const maxHp = F(), rad = F(), mass = F(), rideOut = F(), rideX = F(), rideY = F(), pinned = F(), bump = F();
-  const kit = new Array(N), kind = U(), ammo = U(), aim = new Int32Array(N).fill(-1);
-  const M = { n: 0, x: F2(N + 64), y: F2(N + 64), vx: F2(N + 64), vy: F2(N + 64), life: F2(N + 64), dur: F2(N + 64), type: new Uint8Array(N + 64), team: new Uint8Array(N + 64), own: new Uint8Array(N + 64) }; // own: loosed by the player
-  const team = U(), div = U(), state = U(), alive = U();
-  const target = new Int32Array(N).fill(-1), cellOf = new Int32Array(N);
-  const live = new Int32Array(N);
-  let nLive = 0, tick = 0, time = 0;
+  if (!wasm) throw new Error("WASM simulation is not loaded yet.");
+  const ex = wasm.exports, mem = ex.memory;
+  const lPtr = ex.alloc(6), kPtr = ex.alloc(50), landPtr = ex.alloc(8);
+  new Uint8Array(mem.buffer, lPtr, 6).set(encodeLoadout(opts.loadout));
+  new Int8Array(mem.buffer, kPtr, 50).set(encodeKits(opts.kits));
+  const ptr = ex.sim_new(
+    nBlue, nRed, (opts.seed ?? 1) >>> 0, opts.gap ?? 420,
+    opts.archers ?? 0.2, opts.cavalry ?? 0.12,
+    opts.hero ? 1 : 0, opts.autoBlue ? 1 : 0,
+    lPtr, kPtr
+  );
+  ex.dealloc(lPtr, 6); ex.dealloc(kPtr, 50);
 
-  const comp = [nBlue, nRed].map(n => {
-    const archers = Math.round(n * (opts.archers ?? 0.2)), cavalry = Math.round(n * (opts.cavalry ?? 0.12));
-    return { archers, cavalry, infantry: n - archers - cavalry };
-  });
-  // Divisions with horses in them stand further apart. Indexed like divs.
-  const choices = opts.kits ?? [], rides = [];
-  for (let d = 0; d < 2 * ND; d++) {
-    const k = d % ND, has = u => { const c = choices[(d / ND) | 0]?.[u]?.mount; return GEAR.mount[c] ? c !== "foot" : u === CAV; };
-    rides.push(k > 2 ? has(k) : has(ARMS) || has(SPEAR) || has(THROW));
-  }
-  const widest = Math.max(...comp.map((c, t) => frontOf(0, c.infantry / 3) * spacingOf(t * ND) * 3 + 52 + 2 * (c.cavalry ? frontOf(4, c.cavalry) * spacingOf(t * ND + 4) + 26 : 0)));
-  // Whole coarse cells on both axes, so the path grid looks the same from either side of the field.
-  const snap = v => Math.ceil(v / (2 * CFG.coarse)) * 2 * CFG.coarse;
-  const H = snap(Math.max(800, widest + 160));
-  const W = snap(H * 1.6);
-
-  const gw = Math.ceil(W / CFG.cell) + 1, gh = Math.ceil(H / CFG.cell) + 1;
-  const cellStart = new Int32Array(gw * gh + 1), cellFill = new Int32Array(gw * gh), items = new Int32Array(N);
-  const cw = Math.ceil(W / CFG.coarse) + 1, ch = Math.ceil(H / CFG.coarse) + 1, cn = cw * ch;
-  const cCount = [new Float32Array(cn), new Float32Array(cn)];
-  const cX = [new Float32Array(cn), new Float32Array(cn)], cY = [new Float32Array(cn), new Float32Array(cn)];
-  // goal[t]: for each coarse cell, the coarse cell holding the nearest enemies of team t.
-  const goal = [new Int32Array(cn), new Int32Array(cn)];
-
-  const divs = [];
-  for (let d = 0; d < 2 * ND; d++) divs.push({ team: d < ND ? BLUE : RED, order: HOLD, ax: 0, ay: 0, ox: 0, oy: 0, fx: d < ND ? 1 : -1, fy: 0, cx: 0, cy: 0, n: 0, ride: 0, rx: 0, ry: 0 });
-
+  const N = ex.sim_n(ptr), mCap = ex.sim_m_cap(ptr);
+  const W = ex.sim_width(ptr), H = ex.sim_height(ptr);
   const EV_MAX = 1024;
-  const S = {
-    N, W, H, x, y, px, py, ang, hp, stam, timer, dur, flash, team, div, state, alive, live, divs, target, kind, kit, ammo, maxHp, rad, missiles: M,
-    count: [nBlue, nRed], evN: 0, evType: new Uint8Array(EV_MAX), evX: F2(EV_MAX), evY: F2(EV_MAX), evT: new Uint8Array(EV_MAX),
-    dead: [], hero: -1, heroKills: 0, heroTimer: 0, heroX: 0, heroY: 0, promotions: 0,
-    input: { mx: 0, my: 0, aim: 0, tx: 0, ty: 0, attack: false, block: false },
-    loadout: opts.loadout, gear: buildGear(opts.loadout), heroRide: 0, // a new loadout is put on with the next soldier
-    landing,
-    get nLive() { return nLive; }, get time() { return time; },
-    step, command
-  };
-  function F2(n) { return new Float32Array(n); }
-  function emit(type, ex, ey, t) {
-    if (S.evN >= EV_MAX) return;
-    const k = S.evN++; S.evType[k] = type; S.evX[k] = ex; S.evY[k] = ey; S.evT[k] = t;
-  }
+  let buf = null, views = null;
+  let loadout = opts.loadout ? { ...opts.loadout } : { ...DEFAULT_LOADOUT };
+  let gear = buildGear(loadout);
+  const input = { mx: 0, my: 0, aim: 0, tx: 0, ty: 0, attack: false, block: false };
 
-  // ---------- setup ----------
-  function spacingOf(d) { return rides[d] ? 16 : CFG.spacing; }  // side by side
-  function depthOf(d) { return rides[d] ? 27 : CFG.spacing; }     // front to back
-  function frontOf(k, n) { return Math.max(1, Math.ceil(Math.sqrt(n * (k === 3 ? 4 : CFG.frontageFactor)))); }
-
-  const RANK = [1, 0, 2, 0, 0]; // by unit: lower stands further forward
-  const armoury = new Map(), issued = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]; // soldiers with the same equipment share one entry
-  function equip(i) {
-    const k = kind[i], pick = pickKit(k, choices[team[i]]?.[k], issued[team[i]][k]++), key = k + Object.values(pick).join();
-    let K = armoury.get(key); if (!K) armoury.set(key, K = buildGear(pick, k));
-    kit[i] = K; hp[i] = maxHp[i] = K.hp; rad[i] = K.rad; half[i] = K.half; mass[i] = K.mass; ammo[i] = K.ranged ? K.ranged.ammo : 0;
-  }
-  (function spawn() {
-    // Teams are interleaved by index so that update order favours neither side.
-    const left = [nBlue, nRed], placed = [0, 0], inf = [0, 0];
-    for (let i = 0; i < N; i++) {
-      let t = i & 1; if (left[t] === 0) t = 1 - t;
-      left[t]--;
-      const j = placed[t]++;
-      let k, d;
-      if (j < comp[t].archers) { k = ARCHER; d = 3; }
-      else if (j < comp[t].archers + comp[t].cavalry) { k = CAV; d = 4; }
-      else { const c = inf[t]++, m = ((c / 3) | 0) % 20; d = c % 3; k = m < 8 ? ARMS : m < 15 ? SPEAR : THROW; }
-      team[i] = t; kind[i] = k; div[i] = t * ND + d;
-      equip(i);
-      stam[i] = CFG.stamina; alive[i] = 1; live[nLive++] = i;
-      ang[i] = t === BLUE ? 0 : Math.PI; headX[i] = t === BLUE ? 1 : -1; cd[i] = rnd() * 0.6; lastHit[i] = -9;
-      x[i] = t === BLUE ? 1 : W - 1; y[i] = rnd() * H;
-    }
-    const gap = opts.gap ?? 420;
-    for (let t = 0; t < 2; t++) {
-      const dir = t === BLUE ? 1 : -1, n = comp[t].infantry / 3;
-      layout(t, ALL, W / 2 - dir * (gap / 2 + Math.ceil(n / frontOf(0, n)) * depthOf(t * ND) / 2), H / 2, dir, 0);
-    }
-    for (let i = 0; i < N; i++) {
-      const D = divs[div[i]];
-      x[i] = px[i] = clamp(D.ax + slotX[i], 6, W - 6);
-      y[i] = py[i] = clamp(D.ay + slotY[i], 6, H - 6);
-    }
-    if (opts.hero) {
-      let best = -1, bd = 1e18;
-      for (let i = 0; i < N; i++) if (team[i] === BLUE && div[i] < 3) {
-        const d = Math.abs(y[i] - H / 2) - 4 * x[i];
-        if (d < bd) { bd = d; best = i; }
-      }
-      makeHero(best);
-      px[best] = x[best] = Math.min(W - 20, x[best] + 40);
-    }
-    updateField();
-  })();
-
-  function makeHero(i) {
-    const G = S.gear = kit[i] = buildGear(S.loadout);
-    S.hero = i; hp[i] = maxHp[i] = G.hp; stam[i] = CFG.stamina; target[i] = -1; setState(i, IDLE, 0);
-    ammo[i] = G.ranged ? G.ranged.ammo : 0; cd[i] = bump[i] = 0; S.heroRide = ang[i];
-    rad[i] = G.rad; half[i] = G.half; headX[i] = Math.cos(ang[i]); headY[i] = Math.sin(ang[i]); mass[i] = G.mass;
-    S.heroX = x[i]; S.heroY = y[i];
-  }
-  // How far the body of i reaches from its centre in the direction (dx, dy), a unit vector.
-  function extent(i, dx, dy) { return rad[i] + (half[i] ? half[i] * Math.abs(dx * headX[i] + dy * headY[i]) : 0); }
-  // Where a missile aimed at (tx, ty) comes down, given the weapon's range.
-  function landing(tx, ty) {
-    const dx = tx - S.heroX, dy = ty - S.heroY, d = Math.hypot(dx, dy) || 1, k = Math.min(1, (S.gear.ranged ? S.gear.ranged.range : d) / d);
-    return [S.heroX + dx * k, S.heroY + dy * k];
-  }
-  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
-
-  // Infantry stands side by side, centred on (cx, cy) and facing (fx, fy), with archers behind and cavalry on a wing.
-  function layout(t, mask, cx, cy, fx, fy) {
-    const lx = -fy, ly = fx, sel = [];
-    for (let k = 0; k < ND; k++) if (mask >> k & 1) {
-      const m = [];
-      for (let q = 0; q < nLive; q++) { const i = live[q]; if (alive[i] && div[i] === t * ND + k && i !== S.hero) m.push(i); }
-      if (!m.length) continue;
-      let lat = 0; for (const i of m) lat += x[i] * lx + y[i] * ly;
-      const cols = frontOf(k, m.length), sp = spacingOf(t * ND + k), dp = depthOf(t * ND + k);
-      sel.push({ k, sp, dp, d: divs[t * ND + k], m, lat: tick === 0 ? k : lat / m.length, w: cols * sp, depth: Math.ceil(m.length / cols) * dp });
-    }
-    const foot = sel.filter(g => g.k < 3), row = foot.length ? foot : sel, gap = 26;
-    row.sort((a, b) => a.lat - b.lat);
-    const width = row.reduce((s, g) => s + g.w, 0) + gap * (row.length - 1), depth = Math.max(0, ...row.map(g => g.depth));
-    const put = (g, side, fwd) => {
-      const r = Math.min(Math.max(g.w, g.depth) / 2 + 8, H / 2);
-      g.d.ax = clamp(cx + lx * side + fx * fwd, r, W - r); g.d.ay = clamp(cy + ly * side + fy * fwd, r, H - r);
-      g.d.fx = fx; g.d.fy = fy; g.back = depth / 2 + 26;
-      assignSlots(g, fx, fy);
+  function syncViews() {
+    if (buf === mem.buffer && views) return views;
+    buf = mem.buffer;
+    const f32 = (p, n) => new Float32Array(buf, p, n);
+    const u8 = (p, n) => new Uint8Array(buf, p, n);
+    const u32 = (p, n) => new Uint32Array(buf, p, n);
+    const i32 = (p, n) => new Int32Array(buf, p, n);
+    views = {
+      x: f32(ex.sim_x_ptr(ptr), N), y: f32(ex.sim_y_ptr(ptr), N),
+      px: f32(ex.sim_px_ptr(ptr), N), py: f32(ex.sim_py_ptr(ptr), N),
+      ang: f32(ex.sim_ang_ptr(ptr), N), hp: f32(ex.sim_hp_ptr(ptr), N),
+      maxHp: f32(ex.sim_max_hp_ptr(ptr), N), stam: f32(ex.sim_stam_ptr(ptr), N),
+      timer: f32(ex.sim_timer_ptr(ptr), N), dur: f32(ex.sim_dur_ptr(ptr), N),
+      flash: f32(ex.sim_flash_ptr(ptr), N),
+      team: u8(ex.sim_team_ptr(ptr), N), kind: u8(ex.sim_kind_ptr(ptr), N),
+      state: u8(ex.sim_state_ptr(ptr), N), ammo: u8(ex.sim_ammo_ptr(ptr), N),
+      mounted: u8(ex.sim_mounted_ptr(ptr), N),
+      kitCode: u32(ex.sim_kit_code_ptr(ptr), N), kitSpent: u32(ex.sim_kit_spent_ptr(ptr), N),
+      live: i32(ex.sim_live_ptr(ptr), N),
+      divOrder: u8(ex.sim_div_order_ptr(ptr), 2 * ND),
+      divCx: f32(ex.sim_div_cx_ptr(ptr), 2 * ND),
+      divCy: f32(ex.sim_div_cy_ptr(ptr), 2 * ND),
+      divN: i32(ex.sim_div_n_ptr(ptr), 2 * ND),
+      mX: f32(ex.sim_m_x_ptr(ptr), mCap), mY: f32(ex.sim_m_y_ptr(ptr), mCap),
+      mVx: f32(ex.sim_m_vx_ptr(ptr), mCap), mVy: f32(ex.sim_m_vy_ptr(ptr), mCap),
+      mLife: f32(ex.sim_m_life_ptr(ptr), mCap), mDur: f32(ex.sim_m_dur_ptr(ptr), mCap),
+      mType: u8(ex.sim_m_type_ptr(ptr), mCap), mTeam: u8(ex.sim_m_team_ptr(ptr), mCap),
+      evType: u8(ex.sim_ev_type_ptr(ptr), EV_MAX),
+      evX: f32(ex.sim_ev_x_ptr(ptr), EV_MAX), evY: f32(ex.sim_ev_y_ptr(ptr), EV_MAX),
+      evT: u8(ex.sim_ev_t_ptr(ptr), EV_MAX)
     };
-    let off = -width / 2;
-    for (const g of row) { put(g, off + g.w / 2, 0); off += g.w + gap; }
-    if (foot.length) for (const g of sel) {
-      if (g.k === 3) put(g, 0, -(depth / 2 + g.depth / 2 + 22));
-      if (g.k === 4) put(g, (tick === 0 || g.lat > cx * lx + cy * ly ? 1 : -1) * (width / 2 + gap + g.w / 2), 0);
-    }
-    return sel;
+    return views;
   }
-  // Spears take the front ranks, then swords, then throwers. Ranks are ordered sideways, so paths rarely cross.
-  function assignSlots(g, fx, fy) {
-    const m = g.m, lx = -fy, ly = fx, sp = g.sp, cols = frontOf(g.k, m.length), rows = Math.ceil(m.length / cols);
-    m.sort((a, b) => RANK[kind[a]] - RANK[kind[b]] || (x[b] * fx + y[b] * fy) - (x[a] * fx + y[a] * fy));
-    for (let r = 0; r < rows; r++) {
-      const row = m.slice(r * cols, (r + 1) * cols).sort((a, b) => (x[a] * lx + y[a] * ly) - (x[b] * lx + y[b] * ly));
-      for (let c = 0; c < row.length; c++) {
-        const f = ((rows - 1) / 2 - r) * g.dp, s = (c - (row.length - 1) / 2) * sp;
-        slotX[row[c]] = fx * f + lx * s; slotY[row[c]] = fy * f + ly * s;
-      }
-    }
-  }
-  function enemyDir(t, fromX, fromY) {
-    let sx = 0, sy = 0, n = 0;
-    for (let k = 0; k < ND; k++) { const D = divs[(1 - t) * ND + k]; sx += D.cx * D.n; sy += D.cy * D.n; n += D.n; }
-    if (!n) return [t === BLUE ? 1 : -1, 0];
-    const dx = sx / n - fromX, dy = sy / n - fromY, l = Math.hypot(dx, dy) || 1;
-    return [dx / l, dy / l];
-  }
+  syncViews();
 
-  // Charging cavalry swings round the end of the enemy infantry to come in on the archers, if there are any.
-  function planRide(t, D) {
-    const e = (1 - t) * ND, A = divs[e + 3];
-    D.ride = 0;
-    if (A.n < 5 || !D.n) return;
-    let ix = 0, iy = 0, n = 0;
-    for (let k = 0; k < 3; k++) { const I = divs[e + k]; ix += I.cx * I.n; iy += I.cy * I.n; n += I.n; }
-    if (!n) return;
-    ix /= n; iy /= n;
-    let fx = ix - D.cx, fy = iy - D.cy;
-    const bx = A.cx - ix, by = A.cy - iy, bl = Math.hypot(bx, by);   // from their infantry back to their archers
-    if (bl < 20 || fx * bx + fy * by < 0) return;                    // already behind them
-    fx = bx / bl; fy = by / bl;
-    const lx = -fy, ly = fx;
-    let half = 0;
-    for (let k = 0; k < 3; k++) { const I = divs[e + k]; if (I.n) half = Math.max(half, Math.abs((I.cx - ix) * lx + (I.cy - iy) * ly) + frontOf(k, I.n) * spacingOf(e + k) / 2); }
-    const side = (D.cx - ix) * lx + (D.cy - iy) * ly > 0 ? 1 : -1, out = side * (half + 110);
-    D.rx = clamp(ix + lx * out + fx * 10, 60, W - 60); D.ry = clamp(iy + ly * out + fy * 10, 60, H - 60);
-    D.ride = 9; // give up on the detour after this many seconds
-  }
+  const missiles = {
+    get n() { return ex.sim_m_n(ptr); },
+    get x() { return syncViews().mX; }, get y() { return syncViews().mY; },
+    get vx() { return syncViews().mVx; }, get vy() { return syncViews().mVy; },
+    get life() { return syncViews().mLife; }, get dur() { return syncViews().mDur; },
+    get type() { return syncViews().mType; }, get team() { return syncViews().mTeam; }
+  };
+  const divs = Array.from({ length: 2 * ND }, (_, d) => ({
+    get order() { return syncViews().divOrder[d]; },
+    get cx() { return syncViews().divCx[d]; },
+    get cy() { return syncViews().divCy[d]; },
+    get n() { return syncViews().divN[d]; }
+  }));
 
-  // mask: bit per division (1 | 2 | 4 infantry, 8 archers, 16 cavalry). MOVE uses (mx, my).
-  function command(t, mask, order, mx, my) {
-    updateField();
-    if (order === CHARGE) {
-      for (let k = 0; k < ND; k++) if (mask >> k & 1) {
-        const D = divs[t * ND + k];
-        if (k === 4 && D.order !== CHARGE) planRide(t, D);
-        D.order = CHARGE;
-      }
-      return;
-    }
-    if (order === MOVE || order === FOLLOW) {
-      const gx = order === MOVE ? clamp(mx, 20, W - 20) : S.heroX, gy = order === MOVE ? clamp(my, 20, H - 20) : S.heroY;
-      const [fx, fy] = enemyDir(t, gx, gy);
-      for (const g of layout(t, mask, gx, gy, fx, fy)) {
-        g.d.order = order;
-        g.d.ox = g.d.ax - gx - fx * g.back; g.d.oy = g.d.ay - gy - fy * g.back;
-      }
-      return;
-    }
-    for (let k = 0; k < ND; k++) if (mask >> k & 1) {
-      const D = divs[t * ND + k];
-      if (!D.n) continue;
-      const wasFormed = D.order === HOLD || D.order === WALL;
-      if (!wasFormed) { const [fx, fy] = enemyDir(t, D.cx, D.cy); layout(t, 1 << k, D.cx, D.cy, fx, fy); }
-      D.order = order;
-    }
-  }
-
-  // ---------- spatial structures ----------
-  function buildGrid() {
-    cellFill.fill(0);
-    for (let q = 0; q < nLive; q++) {
-      const i = live[q], c = ((y[i] / CFG.cell) | 0) * gw + ((x[i] / CFG.cell) | 0);
-      cellOf[i] = c; cellFill[c]++;
-    }
-    let s = 0;
-    for (let c = 0; c < cellFill.length; c++) { cellStart[c] = s; s += cellFill[c]; cellFill[c] = cellStart[c]; }
-    cellStart[cellFill.length] = s;
-    for (let q = 0; q < nLive; q++) { const i = live[q]; items[cellFill[cellOf[i]]++] = i; }
-  }
-  function updateField() {
-    for (let t = 0; t < 2; t++) { cCount[t].fill(0); cX[t].fill(0); cY[t].fill(0); }
-    for (const D of divs) { D.cx = D.cy = D.n = 0; }
-    for (let q = 0; q < nLive; q++) {
-      const i = live[q]; if (!alive[i]) continue;
-      const t = team[i], c = ((y[i] / CFG.coarse) | 0) * cw + ((x[i] / CFG.coarse) | 0), D = divs[div[i]];
-      cCount[t][c]++; cX[t][c] += x[i]; cY[t][c] += y[i];
-      if (i !== S.hero) { D.cx += x[i]; D.cy += y[i]; D.n++; }
-    }
-    for (const D of divs) if (D.n) { D.cx /= D.n; D.cy /= D.n; }
-    for (let t = 0; t < 2; t++) {
-      const e = 1 - t, g = goal[t], cnt = cCount[e], ex = cX[e], ey = cY[e];
-      for (let c = 0; c < cn; c++) { if (cnt[c]) { ex[c] /= cnt[c]; ey[c] /= cnt[c]; g[c] = c; } else g[c] = -1; }
-      const relax = (c, cxm, cym, o) => {
-        const s = g[o]; if (s < 0) return;
-        const cur = g[c];
-        if (cur < 0) { g[c] = s; return; }
-        const a = ex[s] - cxm, b = ey[s] - cym, p = ex[cur] - cxm, r = ey[cur] - cym;
-        if (a * a + b * b < p * p + r * r) g[c] = s;
-      };
-      for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) {
-        const c = j * cw + i, mx = (i + .5) * CFG.coarse, my = (j + .5) * CFG.coarse;
-        if (i) relax(c, mx, my, c - 1);
-        if (j) { relax(c, mx, my, c - cw); if (i) relax(c, mx, my, c - cw - 1); if (i < cw - 1) relax(c, mx, my, c - cw + 1); }
-      }
-      for (let j = ch - 1; j >= 0; j--) for (let i = cw - 1; i >= 0; i--) {
-        const c = j * cw + i, mx = (i + .5) * CFG.coarse, my = (j + .5) * CFG.coarse;
-        if (i < cw - 1) relax(c, mx, my, c + 1);
-        if (j < ch - 1) { relax(c, mx, my, c + cw); if (i < cw - 1) relax(c, mx, my, c + cw + 1); if (i) relax(c, mx, my, c + cw - 1); }
-      }
-    }
-  }
-  function findTarget(i, sight) {
-    const t = team[i], xi = x[i], yi = y[i], gx = (xi / CFG.cell) | 0, gy = (yi / CFG.cell) | 0;
-    const maxR = Math.ceil(sight / CFG.cell);
-    let best = -1, bd = sight * sight;
-    for (let r = 0; r <= maxR; r++) {
-      const safe = (r - 1) * CFG.cell;
-      if (best >= 0 && r > 0 && bd <= safe * safe) break;
-      const y0 = Math.max(0, gy - r), y1 = Math.min(gh - 1, gy + r);
-      for (let j = y0; j <= y1; j++) {
-        const step = (j === gy - r || j === gy + r) ? 1 : Math.max(1, 2 * r);
-        for (let k = gx - r; k <= gx + r; k += step) {
-          if (k < 0 || k >= gw) continue;
-          const c = j * gw + k;
-          for (let q = cellStart[c]; q < cellStart[c + 1]; q++) {
-            const o = items[q]; if (team[o] === t || !alive[o]) continue;
-            const dx = x[o] - xi, dy = y[o] - yi, d = dx * dx + dy * dy;
-            if (d < bd) { bd = d; best = o; }
-          }
-        }
-      }
-    }
-    return best;
-  }
-
-  // Random enemy near the closest enemy cluster, so volleys spread out. -1 when nothing is in range.
-  function findShot(i) {
-    const e = 1 - team[i], g = goal[team[i]][((y[i] / CFG.coarse) | 0) * cw + ((x[i] / CFG.coarse) | 0)], range = kit[i].ranged.range;
-    if (g < 0 || Math.hypot(cX[e][g] - x[i], cY[e][g] - y[i]) > range + 60) return -1;
-    for (let tries = 0; tries < 6; tries++) {
-      const j = tries ? 90 : 0;
-      const gx = clamp(((cX[e][g] + (rnd() - 0.5) * j) / CFG.cell) | 0, 0, gw - 1), gy = clamp(((cY[e][g] + (rnd() - 0.5) * j) / CFG.cell) | 0, 0, gh - 1);
-      const c = gy * gw + gx;
-      for (let q = cellStart[c]; q < cellStart[c + 1]; q++) {
-        const o = items[q];
-        if (team[o] === e && alive[o] && Math.hypot(x[o] - x[i], y[o] - y[i]) < range) return o;
-      }
-    }
-    return -1;
-  }
-
-  // ---------- combat ----------
-  function setState(i, s, t) { state[i] = s; timer[i] = dur[i] = t; }
-  function beginAttack(i) {
-    const hero = i === S.hero;
-    setState(i, WINDUP, kit[i].melee.windup);
-    stam[i] -= kit[i].melee.cost;
-    // A soldier who can see the swing coming may raise a guard. Attacks from behind get no reaction.
-    const j = hero ? findTarget(i, CFG.sight) : target[i];
-    if (j < 0 || j === S.hero || !alive[j] || (state[j] !== IDLE && state[j] !== BLOCK) || stam[j] < 20) return;
-    const dx = x[i] - x[j], dy = y[i] - y[j], d = Math.hypot(dx, dy) || 1;
-    if ((dx * Math.cos(ang[j]) + dy * Math.sin(ang[j])) / d < 0.1) return;
-    if (rnd() < (divs[div[j]].order === WALL ? 0.92 : !kit[j].hasShield ? 0.3 : 0.5)) { target[j] = i; setState(j, BLOCK, 0.4 + rnd() * 0.5); }
-  }
-  function strike(i) {
-    const K = kit[i].melee, reach = K.reach, maxHits = K.hits;
-    const ca = Math.cos(ang[i]), sa = Math.sin(ang[i]), far = reach + 9; // 9: the longest a horse sticks out beyond a man
-    const x0 = Math.max(0, ((x[i] - far) / CFG.cell) | 0), x1 = Math.min(gw - 1, ((x[i] + far) / CFG.cell) | 0);
-    const y0 = Math.max(0, ((y[i] - far) / CFG.cell) | 0), y1 = Math.min(gh - 1, ((y[i] + far) / CFG.cell) | 0);
-    let hits = 0, best = -1, bd = 1e9, blocked = false;
-    for (let j = y0; j <= y1; j++) for (let k = x0; k <= x1; k++) {
-      const c = j * gw + k;
-      for (let q = cellStart[c]; q < cellStart[c + 1]; q++) {
-        const o = items[q]; if (team[o] === team[i] || !alive[o]) continue;
-        const dx = x[o] - x[i], dy = y[o] - y[i], d = Math.hypot(dx, dy) || 0.001;
-        if (d > reach + extent(o, dx / d, dy / d) - CFG.radius || (dx * ca + dy * sa) / d < K.arc) continue;
-        if (maxHits > 1) { if (hits++ < maxHits) blocked = hit(i, o, dx / d, dy / d, MELEE, 1) || blocked; }
-        else if (d < bd) { bd = d; best = o; }
-      }
-    }
-    if (best >= 0) blocked = hit(i, best, (x[best] - x[i]) / bd, (y[best] - y[i]) / bd, MELEE, 1);
-    return blocked;
-  }
-  // (dx, dy) points from attacker to victim; a is -1 for missiles and -2 for the player's own. Returns true when the shield stopped it.
-  function hit(a, v, dx, dy, type, power) {
-    const facing = -(dx * Math.cos(ang[v]) + dy * Math.sin(ang[v]));
-    const heroA = a >= 0 && a === S.hero, heroV = v === S.hero, V = kit[v], D = divs[div[v]], shot = MISSILES[type];
-    const kick = type === IMPACT ? 170 * power : shot ? shot.kick : heroA ? 90 : 38;
-    lastHit[v] = time;
-    // Without a proper shield a soldier can still parry a blade, but not a missile or a horse.
-    const canBlock = facing > V.blockCos && (V.stopsMissiles || type === MELEE);
-    if (canBlock && type !== MELEE && !heroV && state[v] === IDLE && stam[v] > 15 && rnd() < (D.order === WALL ? 0.92 : 0.4)) setState(v, BLOCK, 0.5);
-    if (canBlock && state[v] === BLOCK) {
-      const wall = !heroV && D.order === WALL ? 2.4 : 1; // standing behind a raised shield is tiring
-      stam[v] -= V.blockCost * (heroA ? 2 : 1) * wall * (shot ? shot.weight : type === IMPACT ? 1.8 : 1);
-      vx[v] += dx * kick * 0.6 / mass[v]; vy[v] += dy * kick * 0.6 / mass[v];
-      flash[v] = -1;
-      if (stam[v] <= 0) { stam[v] = 12; setState(v, STAGGER, CFG.stagger); emit(EV_BREAK, x[v] - dx * 6, y[v] - dy * 6, team[v]); }
-      else emit(EV_BLOCK, x[v] - dx * 6, y[v] - dy * 6, team[v]);
-      return true;
-    }
-    let dmg, pierce = 0;
-    if (shot) { dmg = (shot.dmg + rnd() * shot.vary) * (a === -2 ? S.gear.ranged?.power ?? 1 : 1); pierce = shot.pierce; }
-    else if (type === IMPACT) dmg = power * kit[a].impact * (heroV ? 0.67 : 1);
-    else {
-      const w = kit[a].melee;
-      dmg = (w.dmg + rnd() * w.vary) * (w.antiHorse && V.mounted ? w.antiHorse : 1); pierce = w.pierce || 0;
-    }
-    const taken = shot ? V.vsMissile : V.vsMelee;
-    dmg *= taken + (1 - taken) * pierce;
-    if (!heroV && !V.mounted && !V.ranged?.long && facing > 0.2 && D.order !== CHARGE && Math.abs(D.ax + slotX[v] - x[v]) + Math.abs(D.ay + slotY[v] - y[v]) < 40) dmg *= CFG.braced;
-    if (facing < -0.3) dmg *= 1.5;
-    if (state[v] === STAGGER) dmg *= 1.3;
-    if (hurt(v, dmg, dx, dy, kick)) { if (heroA || a === -2) S.heroKills++; }
-    else if (state[v] !== STAGGER && (heroA || type === IMPACT)) setState(v, STAGGER, heroA ? 0.22 : heroV ? 0.25 : 0.5);
-    return false;
-  }
-  // Applies damage and knockback. Returns true if it killed.
-  function hurt(v, dmg, dx, dy, kick) {
-    hp[v] -= dmg; flash[v] = 1; lastHit[v] = time;
-    vx[v] += dx * kick / mass[v]; vy[v] += dy * kick / mass[v];
-    emit(EV_HIT, x[v], y[v], team[v]);
-    if (hp[v] > 0) return false;
-    alive[v] = 0; S.count[team[v]]--; S.dead.push(v);
-    emit(EV_DEATH, x[v], y[v], team[v]);
-    if (v === S.hero) { S.hero = -1; S.heroTimer = 1.6; }
-    return true;
-  }
-  // A horse at speed runs into someone. Someone with a spear or halberd who is facing it turns the charge back on the rider.
-  function impact(i, v, dx, dy, speed) {
-    const power = Math.min(1.1, speed / 120);
-    const facing = -(dx * Math.cos(ang[v]) + dy * Math.sin(ang[v]));
-    let keep;
-    if (kit[v].melee.antiHorse && facing > 0.4 && state[v] !== STAGGER) {
-      keep = 0.15;
-      if (hurt(v, 16 * power, dx, dy, 60 * power) && i === S.hero) S.heroKills++;
-      hurt(i, 105 * power * kit[i].vsMelee, -dx, -dy, 0);
-    } else keep = hit(i, v, dx, dy, IMPACT, power) ? 0.45 : 0.8;
-    vx[i] *= keep; vy[i] *= keep;
-  }
-
-  // ---------- missiles: they fly over the crowd and strike whoever stands where they land ----------
-  function launch(i) {
-    let t = aim[i];
-    if (t < 0 || !alive[t]) t = kit[i].ranged.long ? findShot(i) : target[i];
-    if (t < 0 || !alive[t] || M.n >= M.x.length) return;
-    const type = kit[i].ranged.type, sp = MISSILES[type].speed;
-    let T = Math.hypot(x[t] - x[i], y[t] - y[i]) / sp;
-    const s = (2 + T * sp * MISSILES[type].scatter) * Math.sqrt(rnd()), a = rnd() * 6.2832;
-    const dx = x[t] + vx[t] * T + Math.cos(a) * s - x[i], dy = y[t] + vy[t] * T + Math.sin(a) * s - y[i];
-    const d = Math.hypot(dx, dy) || 1; T = Math.max(0.05, d / sp);
-    const k = M.n++;
-    M.x[k] = x[i]; M.y[k] = y[i]; M.vx[k] = dx / T; M.vy[k] = dy / T; M.life[k] = M.dur[k] = T;
-    M.type[k] = type; M.team[k] = team[i]; M.own[k] = 0;
-    ammo[i]--;
-  }
-  function stepMissiles(dt) {
-    for (let k = 0; k < M.n; k++) {
-      M.x[k] += M.vx[k] * dt; M.y[k] += M.vy[k] * dt; M.life[k] -= dt;
-      if (M.life[k] > 0) continue;
-      const mx = M.x[k], my = M.y[k], gx = (mx / CFG.cell) | 0, gy = (my / CFG.cell) | 0;
-      let best = -1, bd = M.own[k] ? 5 : 3;
-      for (let j = Math.max(0, gy - 1); j <= Math.min(gh - 1, gy + 1); j++) for (let c = Math.max(0, gx - 1); c <= Math.min(gw - 1, gx + 1); c++)
-        for (let q = cellStart[j * gw + c]; q < cellStart[j * gw + c + 1]; q++) {
-          const o = items[q]; if (team[o] === M.team[k] || !alive[o]) continue;
-          let dx = mx - x[o], dy = my - y[o];
-          if (half[o]) { const l = clamp(dx * headX[o] + dy * headY[o], -half[o], half[o]); dx -= headX[o] * l; dy -= headY[o] * l; }
-          const d = Math.hypot(dx, dy) - rad[o];
-          if (d < bd) { bd = d; best = o; }
-        }
-      if (best >= 0) { const l = Math.hypot(M.vx[k], M.vy[k]) || 1; hit(M.own[k] ? -2 : -1, best, M.vx[k] / l, M.vy[k] / l, M.type[k], 1); }
-      const e = --M.n;
-      M.x[k] = M.x[e]; M.y[k] = M.y[e]; M.vx[k] = M.vx[e]; M.vy[k] = M.vy[e]; M.life[k] = M.life[e]; M.dur[k] = M.dur[e]; M.type[k] = M.type[e]; M.team[k] = M.team[e]; M.own[k] = M.own[e];
-      k--;
-    }
-  }
-
-  // ---------- per-actor update ----------
-  function turn(i, a, rate) {
-    let d = a - ang[i];
-    d -= Math.round(d / 6.283185307) * 6.283185307;
-    ang[i] += d > rate ? rate : d < -rate ? -rate : d;
-  }
-  // Runs shared attack / block timing. Returns movement multiplier.
-  function runState(i, dt, hero) {
-    const s = state[i], K = kit[i], cav = K.mounted;
-    if (flash[i] > 0) flash[i] = Math.max(0, flash[i] - dt * 6); else if (flash[i] < 0) flash[i] = Math.min(0, flash[i] + dt * 6);
-    if (cd[i] > 0) cd[i] -= dt;
-    if (s === IDLE || s === BLOCK) stam[i] = Math.min(CFG.stamina, stam[i] + dt * (s === BLOCK ? CFG.blockRegen : CFG.regen) * (hero ? 1.7 : 1) * K.regen);
-    else if (hero && s !== STAGGER) stam[i] = Math.min(CFG.stamina, stam[i] + dt * 12 * S.gear.regen);
-    if (s === IDLE) return 1;
-    timer[i] -= dt;
-    if (s === BLOCK) { if (timer[i] <= 0) setState(i, IDLE, 0); return cav ? 0.8 : 0.45; }
-    if (s === WINDUP) {
-      if (timer[i] <= 0) { const b = strike(i); setState(i, STRIKE, CFG.strike); cd[i] = b ? 0.25 : 0; }
-      return cav ? 1 : hero ? 0.7 : 0.35;
-    }
-    if (s === STRIKE) { if (timer[i] <= 0) setState(i, RECOVER, K.melee.recover + Math.max(0, cd[i])); return cav ? 1 : hero ? 0.7 : 0.3; }
-    if (s === RECOVER) { if (timer[i] <= 0) { setState(i, IDLE, 0); cd[i] = hero ? 0 : 0.15 + rnd() * 0.65; } return cav ? 1 : hero ? 0.8 : 0.5; }
-    if (s === SHOOT) {
-      if (hero) { if (timer[i] <= 0) { launchHero(i); setState(i, IDLE, 0); cd[i] = K.ranged.rest; } return cav ? 1 : 0.55; }
-      if (timer[i] <= 0) { launch(i); setState(i, IDLE, 0); cd[i] = K.ranged.rest + rnd() * K.ranged.vary; }
-      return K.ranged.long ? 0.1 : 0.4;
-    }
-    if (timer[i] <= 0) setState(i, IDLE, 0);
-    return 0;
-  }
-  function stepHero(i, dt) {
-    const I = S.input, G = S.gear, mounted = G.mounted; let mul = runState(i, dt, true);
-    if (state[i] !== STAGGER) ang[i] = I.aim;
-    if (I.block) {
-      if (state[i] === SHOOT) setState(i, IDLE, 0);
-      if (state[i] === IDLE || state[i] === BLOCK) { setState(i, BLOCK, 0.05); mul = mounted ? 0.8 : 0.45; }
-    } else if (state[i] === BLOCK) setState(i, IDLE, 0);
-    if (I.attack && state[i] === IDLE) {
-      // With a bow or javelins, only an enemy within arm's reach ahead (or an empty quiver) calls for the blade.
-      let shoot = ammo[i] > 0;
-      if (shoot) {
-        const t = findTarget(i, 30);
-        if (t >= 0) {
-          const dx = x[t] - x[i], dy = y[t] - y[i], d = Math.hypot(dx, dy) || 1;
-          if (d < SIDEARM.reach + extent(t, dx / d, dy / d) - CFG.radius && (dx * Math.cos(I.aim) + dy * Math.sin(I.aim)) / d > SIDEARM.arc) shoot = false;
-        }
-      }
-      if (shoot) { if (cd[i] <= 0) setState(i, SHOOT, G.ranged.draw); }
-      else if (stam[i] >= G.melee.cost) beginAttack(i);
-    }
-    if (time - lastHit[i] > 4) hp[i] = Math.min(maxHp[i], hp[i] + 17 * dt);
-    const l = Math.hypot(I.mx, I.my), k = Math.min(1, (mounted ? 3.2 : 14) * dt), sp = G.speed * mul / (l > 1 ? l : 1);
-    vx[i] += (I.mx * sp - vx[i]) * k; vy[i] += (I.my * sp - vy[i]) * k;
-    if (!mounted) return;
-    const speed = Math.hypot(vx[i], vy[i]);
-    if (speed > 12) { let d = Math.atan2(vy[i], vx[i]) - S.heroRide; d -= Math.round(d / 6.283185307) * 6.283185307; S.heroRide += d * Math.min(1, 9 * dt); }
-    if (bump[i] > 0) { bump[i] -= dt; return; }
-    if (speed < 60 || state[i] === STAGGER) return;
-    const t = findTarget(i, 30);
-    if (t < 0) return;
-    const dx = x[t] - x[i], dy = y[t] - y[i], d = Math.hypot(dx, dy) || 0.001;
-    if (d < extent(i, dx / d, dy / d) + extent(t, dx / d, dy / d) + 3 && (vx[i] * dx + vy[i] * dy) / (speed * d) > 0.6) { bump[i] = 0.12; impact(i, t, dx / d, dy / d, speed); }
-  }
-  function launchHero(i) {
-    const G = S.gear, w = G.ranged; if (M.n >= M.x.length || ammo[i] < 1) return;
-    const [lx, ly] = S.landing(S.input.tx, S.input.ty);
-    const d0 = Math.hypot(lx - x[i], ly - y[i]), s = (1 + d0 * 0.012) * Math.sqrt(rnd()), a = rnd() * 6.2832;
-    const dx = lx + Math.cos(a) * s - x[i], dy = ly + Math.sin(a) * s - y[i], d = Math.hypot(dx, dy) || 1;
-    const T = Math.max(0.05, d / w.speed), k = M.n++;
-    M.x[k] = x[i]; M.y[k] = y[i]; M.vx[k] = dx / T; M.vy[k] = dy / T; M.life[k] = M.dur[k] = T;
-    M.type[k] = w.type; M.team[k] = team[i]; M.own[k] = 1;
-    ammo[i]--;
-  }
-  function stepSoldier(i, dt) {
-    const mul = runState(i, dt, false), D = divs[div[i]], order = D.order, K = kit[i], R = K.ranged;
-    const cav = K.mounted, armed = ammo[i] > 0, archer = armed && R.long, thrower = armed && !R.long;
-    let t = target[i];
-    if ((t >= 0 && !alive[t]) || ((i >> 1) + tick) % 10 === 0) t = target[i] = findTarget(i, thrower ? R.range : CFG.sight);
-    let wx = 0, wy = 0, face = ang[i], dist = 1e9, dx = 0, dy = 0;
-    if (t >= 0) { dx = x[t] - x[i]; dy = y[t] - y[i]; dist = Math.hypot(dx, dy) || 0.001; face = Math.atan2(dy, dx); }
-    const reach = t >= 0 ? K.engage + extent(t, dx / dist, dy / dist) - CFG.radius : 0;
-    const speed = cav ? Math.hypot(vx[i], vy[i]) : 0;
-    let accel = cav ? 2.2 : 9;
-
-    if (order === CHARGE) {
-      if (rideOut[i] > 0) {                       // cavalry breaking off to charge again
-        rideOut[i] -= dt;
-        if (t >= 0) { rideX[i] = -dx / dist; rideY[i] = -dy / dist; }
-        wx = rideX[i]; wy = rideY[i];
-      } else if (cav && !archer && D.ride > 0 && dist > 34) {
-        const ax = D.rx + slotX[i] * 0.6 - x[i], ay = D.ry + slotY[i] * 0.6 - y[i], l = Math.hypot(ax, ay) || 1;
-        wx = ax / l; wy = ay / l;
-      } else if (t >= 0 && (!archer || dist < CFG.shy)) {
-        if (dist > reach - 2) { wx = dx / dist; wy = dy / dist; }
-        if (cav && speed < 45 && dist < reach + 8) {
-          pinned[i] += dt;
-          if (pinned[i] > 2) { pinned[i] = 0; rideOut[i] = 1.6 + rnd() * 0.8; }
-        }
-      } else {
-        const g = goal[team[i]][((y[i] / CFG.coarse) | 0) * cw + ((x[i] / CFG.coarse) | 0)];
-        if (g >= 0) {
-          const e = 1 - team[i], ax = cX[e][g] - x[i], ay = cY[e][g] - y[i], l = Math.hypot(ax, ay) || 1;
-          if (!archer || l > R.range * 0.8) { wx = ax / l; wy = ay / l; }
-          face = Math.atan2(ay, ax);
-        }
-      }
-    } else {
-      rideOut[i] = 0;
-      const sx = clamp(D.ax + slotX[i], 6, W - 6) - x[i], sy = clamp(D.ay + slotY[i], 6, H - 6) - y[i], sd = Math.hypot(sx, sy);
-      const leash = order === WALL ? 22 : cav ? 110 : archer ? 30 : 80, chase = order === WALL ? 34 : archer ? CFG.shy : 60;
-      if (t >= 0 && dist < chase && sd < leash) { if (dist > reach - 2) { wx = dx / dist; wy = dy / dist; } }
-      else if (sd > 2) {
-        const k = Math.min(1, sd / (cav ? 50 : 10)); wx = sx / sd * k; wy = sy / sd * k;
-        if (cav && sd < 90) accel = 5;
-        if (sd > 14 && dist > 30) face = Math.atan2(sy, sx);
-      }
-      if (t < 0 && sd <= 14) face = Math.atan2(D.fy, D.fx);
-      if (order === WALL && !archer && state[i] === IDLE && dist < 58 && sd < 20 && cd[i] > 0 && stam[i] > 8) setState(i, BLOCK, 0.3);
-    }
-
-    // Missiles: archers pick a spot in the enemy ranks, throwers use the nearest enemy.
-    if (state[i] === SHOOT) {
-      if (dist < CFG.shy) setState(i, IDLE, 0);
-      else if (aim[i] >= 0 && alive[aim[i]]) face = Math.atan2(y[aim[i]] - y[i], x[aim[i]] - x[i]);
-    } else if (state[i] === IDLE && cd[i] <= 0 && dist > CFG.shy) {
-      const a = thrower ? t : archer && (i + tick) % 6 < 2 ? findShot(i) : -1;
-      if (a >= 0) { aim[i] = a; setState(i, SHOOT, R.draw); }
-    }
-
-    if (cav) {
-      if (speed > 40) face = Math.atan2(vy[i], vx[i]);
-      if (bump[i] > 0) bump[i] -= dt;
-      else if (speed > 60 && t >= 0 && state[i] !== STAGGER && dist < extent(i, dx / dist, dy / dist) + extent(t, dx / dist, dy / dist) + 3 && (vx[i] * dx + vy[i] * dy) / (speed * dist) > 0.6) {
-        bump[i] = 0.14;
-        impact(i, t, dx / dist, dy / dist, speed);
-        if (!alive[i]) return;
-        if (!alive[t]) { target[i] = -1; return; }
-      }
-    }
-
-    // Blocked by the man in front: slow down and slide along the line, which is what makes wings wrap around.
-    const against = pushX[i] * wx + pushY[i] * wy;
-    if (against < -0.12) {
-      const side = ((i >> 1) & 1 ? 0.55 : -0.55), keep = cav ? 0.75 : 0.3, ox = wx;
-      wx = wx * keep - wy * side; wy = wy * keep + ox * side;
-    }
-
-    turn(i, face, (state[i] === WINDUP ? 2 : state[i] === STAGGER ? 0 : cav ? 5 : 8) * dt);
-
-    if ((state[i] === IDLE || (state[i] === BLOCK && order === WALL)) && cd[i] <= 0 && dist < reach && stam[i] > 24) {
-      if ((dx * Math.cos(ang[i]) + dy * Math.sin(ang[i])) / dist > (cav ? 0.4 : Math.max(0.85, K.melee.arc))) {
-        const guarded = state[t] === BLOCK && -(dx * Math.cos(ang[t]) + dy * Math.sin(ang[t])) / dist > CFG.blockCos;
-        if (order === WALL && rnd() < 0.3) cd[i] = 0.4;
-        else if (guarded && rnd() < 0.5) cd[i] = 0.25;
-        else beginAttack(i);
-      }
-    }
-    const k = Math.min(1, accel * dt), sp = K.speed * mul;
-    vx[i] += (wx * sp - vx[i]) * k; vy[i] += (wy * sp - vy[i]) * k;
-  }
-
-  // ---------- collisions ----------
-  // Contacts are found once per step, then solved several times, moving bodies apart in proportion to their mass.
-  let conA = new Int32Array(N * 8 + 64), conB = new Int32Array(N * 8 + 64), nCon = 0;
-  const SKIN = 1.5; // also keep pairs that are nearly touching, since solving one contact can close another
-  function addPair(a, b) {
-    const dx = x[b] - x[a], dy = y[b] - y[a], r = rad[a] + rad[b] + half[a] + half[b] + SKIN;
-    if (dx * dx + dy * dy >= r * r) return;
-    if (nCon === conA.length) { const g = o => { const n = new Int32Array(o.length * 2); n.set(o); return n; }; conA = g(conA); conB = g(conB); }
-    conA[nCon] = a; conB[nCon++] = b;
-  }
-  function findContacts() {
-    nCon = 0;
-    for (let j = 0; j < gh; j++) for (let k = 0; k < gw; k++) {
-      const c = j * gw + k, s = cellStart[c], e = cellStart[c + 1];
-      for (let p = s; p < e; p++) {
-        const a = items[p];
-        if (!alive[a]) continue;
-        if (half[a]) { // a horse is longer than a cell, so look two cells out
-          const k0 = Math.max(0, k - 2), k1 = Math.min(gw - 1, k + 2), j1 = Math.min(gh - 1, j + 2);
-          for (let v = Math.max(0, j - 2); v <= j1; v++) for (let q = cellStart[v * gw + k0]; q < cellStart[v * gw + k1 + 1]; q++) {
-            const o = items[q]; if (alive[o] && (!half[o] || o > a)) addPair(a, o);
-          }
-          continue;
-        }
-        for (let q = p + 1; q < (k < gw - 1 ? cellStart[c + 2] : e); q++) { const o = items[q]; if (alive[o] && !half[o]) addPair(a, o); }
-        if (j < gh - 1) {
-          const from = c + gw - (k ? 1 : 0), to = c + gw + (k < gw - 1 ? 1 : 0);
-          for (let q = cellStart[from]; q < cellStart[to + 1]; q++) { const o = items[q]; if (alive[o] && !half[o]) addPair(a, o); }
-        }
-      }
-    }
-  }
-  function solve(a, b) {
-    let dx = x[b] - x[a], dy = y[b] - y[a];
-    const la = half[a], lb = half[b], min = rad[a] + rad[b];
-    if (la || lb) { // closest points on the two spines
-      const ax = headX[a], ay = headY[a], bx = headX[b], by = headY[b], da = dx * ax + dy * ay, db = dx * bx + dy * by;
-      let u = 0, v = 0;
-      if (la && lb) {
-        const c = ax * bx + ay * by, den = 1 - c * c;
-        u = den > 0.01 ? clamp((da - c * db) / den, -la, la) : clamp(da / 2, -la, la);
-        v = clamp(u * c - db, -lb, lb);
-        u = clamp(da + v * c, -la, la);
-      } else if (la) u = clamp(da, -la, la); else v = clamp(-db, -lb, lb);
-      const cx = dx, cy = dy;
-      dx += bx * v - ax * u; dy += by * v - ay * u;
-      if (dx * dx + dy * dy < 0.01) { dx = cx * 0.05; dy = cy * 0.05; } // spines cross: part along the line of centres
-    }
-    const d2 = dx * dx + dy * dy;
-    if (d2 >= min * min) return;
-    let d = Math.sqrt(d2);
-    if (d < 0.001) { const r = (a * 2.399 + b) % 6.283; dx = Math.cos(r); dy = Math.sin(r); d = 1; }
-    const w = invMass[a] + invMass[b], o = (d2 < 1e-6 ? min : min - d) * 0.8 / (w * d), oa = o * invMass[a], ob = o * invMass[b];
-    x[a] -= dx * oa; y[a] -= dy * oa; x[b] += dx * ob; y[b] += dy * ob;
-  }
-  function collide(dt) {
-    for (let q = 0; q < nLive; q++) {
-      const i = live[q];
-      startX[i] = x[i]; startY[i] = y[i];
-      invMass[i] = (state[i] === BLOCK ? 0.6 : 1) / mass[i]; // a man braced behind his guard is harder to shove
-      if (half[i]) { const a = i === S.hero ? S.heroRide : ang[i]; headX[i] = Math.cos(a); headY[i] = Math.sin(a); }
-    }
-    findContacts();
-    for (let n = 0; n < CFG.solves; n++) {
-      if ((n + tick) & 1) for (let c = 0; c < nCon; c++) solve(conA[c], conB[c]);
-      else for (let c = nCon - 1; c >= 0; c--) solve(conA[c], conB[c]);
-    }
-    for (let q = 0; q < nLive; q++) {
-      const i = live[q], edge = rad[i] + half[i] + 1;
-      const ox = clamp(x[i] - startX[i], -3, 3), oy = clamp(y[i] - startY[i], -3, 3), l = Math.hypot(ox, oy);
-      x[i] = clamp(startX[i] + ox, edge, W - edge); y[i] = clamp(startY[i] + oy, edge, H - edge);
-      pushX[i] = ox; pushY[i] = oy;
-      if (l > 0.02) { // lose the speed that the contact stopped, so nobody keeps driving into the man in front
-        const into = (vx[i] * ox + vy[i] * oy) / l;
-        if (into < 0) { const k = Math.min(-into, l / dt) / l; vx[i] += ox * k; vy[i] += oy * k; }
-      }
-    }
-  }
-
-  // ---------- army AI ----------
-  const plans = opts.plans ?? [Math.floor(rnd() * 3), Math.floor(rnd() * 3)], stage = [0, 0];
-  const cavPlans = opts.cavPlans ?? [Math.floor(rnd() * 2), Math.floor(rnd() * 2)];
-  function commander(t) {
-    const dir = t === BLUE ? 1 : -1, start = t === BLUE ? nBlue : nRed;
-    if (stage[t] === 0) {
-      stage[t] = 1;
-      if (plans[t] === 0) command(t, 7, CHARGE);
-      else if (plans[t] === 1) {               // wings sweep wide, centre walks in
-        command(t, t === BLUE ? 1 : 4, MOVE, W / 2 + dir * 40, H * 0.1);
-        command(t, t === BLUE ? 4 : 1, MOVE, W / 2 + dir * 40, H * 0.9);
-        command(t, 2, MOVE, W / 2 - dir * 60, H / 2);
-      } else {                                  // centre braces, wings attack
-        command(t, 5, CHARGE);
-        command(t, 2, MOVE, W / 2 - dir * 90, H / 2);
-      }
-      command(t, 8, CHARGE);
-      if (cavPlans[t] === 0) command(t, 16, CHARGE); // otherwise the cavalry waits in reserve
-    } else if (stage[t] === 1 && (time > 9 || S.count[t] < start * 0.95)) {
-      stage[t] = 2;
-      if (plans[t] === 2) command(t, 2, WALL); else command(t, 7, CHARGE);
-    } else if (stage[t] === 2 && (time > 24 || S.count[t] < start * 0.85)) { stage[t] = 3; command(t, ALL, CHARGE); }
-  }
-
-  function step(dt) {
-    time += dt; tick++;
-    if (tick % 30 === 1) { commander(RED); if (opts.autoBlue) commander(BLUE); }
-    if (S.hero < 0 && opts.hero && S.count[BLUE] > 0) {
-      S.heroTimer -= dt;
-      if (S.heroTimer <= 0) {
-        let best = -1, bd = 1e18;
-        for (let q = 0; q < nLive; q++) { const i = live[q]; if (team[i] !== BLUE) continue; const a = x[i] - S.heroX, b = y[i] - S.heroY, d = a * a + b * b + (kit[i].mounted || div[i] > 2 ? 1e9 : 0); if (d < bd) { bd = d; best = i; } }
-        if (best >= 0) { makeHero(best); S.promotions++; }
-      }
-    }
-    for (const D of divs) if (D.ride > 0) { D.ride -= dt; if (Math.hypot(D.cx - D.rx, D.cy - D.ry) < 80) D.ride = 0; }
-    for (const D of divs) if (D.order === FOLLOW) { D.ax = S.heroX + D.ox; D.ay = S.heroY + D.oy; }
-    buildGrid();
-    if (tick % 8 === 1) updateField();
-
-    stepMissiles(dt);
-    const rev = rnd() < 0.5; // random direction so neither team always acts first
-    for (let q = 0; q < nLive; q++) {
-      const i = live[rev ? nLive - 1 - q : q];
-      if (!alive[i]) continue;
-      if (i === S.hero) stepHero(i, dt); else stepSoldier(i, dt);
-    }
-    for (let q = 0; q < nLive; q++) { const i = live[q]; px[i] = x[i]; py[i] = y[i]; x[i] += vx[i] * dt; y[i] += vy[i] * dt; }
-    collide(dt);
-    let w = 0;
-    for (let q = 0; q < nLive; q++) {
-      const i = live[q]; if (!alive[i]) continue;
-      live[w++] = i;
-    }
-    nLive = w;
-    if (S.hero >= 0) { S.heroX = x[S.hero]; S.heroY = y[S.hero]; }
-  }
-  return S;
+  let freed = false;
+  return {
+    N, W, H, missiles, divs, input,
+    get x() { return syncViews().x; }, get y() { return syncViews().y; },
+    get px() { return syncViews().px; }, get py() { return syncViews().py; },
+    get ang() { return syncViews().ang; }, get hp() { return syncViews().hp; },
+    get maxHp() { return syncViews().maxHp; }, get stam() { return syncViews().stam; },
+    get timer() { return syncViews().timer; }, get dur() { return syncViews().dur; },
+    get flash() { return syncViews().flash; },
+    get team() { return syncViews().team; }, get kind() { return syncViews().kind; },
+    get state() { return syncViews().state; }, get ammo() { return syncViews().ammo; },
+    get mounted() { return syncViews().mounted; },
+    get kitCode() { return syncViews().kitCode; }, get kitSpent() { return syncViews().kitSpent; },
+    get live() { return syncViews().live; },
+    get nLive() { return ex.sim_n_live(ptr); },
+    get time() { return ex.sim_time(ptr); },
+    get count() { return [ex.sim_count_blue(ptr), ex.sim_count_red(ptr)]; },
+    get hero() { return ex.sim_hero(ptr); },
+    get heroX() { return ex.sim_hero_x(ptr); }, get heroY() { return ex.sim_hero_y(ptr); },
+    get heroRide() { return ex.sim_hero_ride(ptr); },
+    get heroKills() { return ex.sim_hero_kills(ptr); },
+    get promotions() { return ex.sim_promotions(ptr); },
+    get evN() { return ex.sim_ev_n(ptr); },
+    set evN(v) { if (v === 0) ex.sim_ev_clear(ptr); },
+    get evType() { return syncViews().evType; }, get evX() { return syncViews().evX; },
+    get evY() { return syncViews().evY; }, get evT() { return syncViews().evT; },
+    get gear() { return gear; },
+    get loadout() { return loadout; },
+    set loadout(v) {
+      loadout = { ...v }; gear = buildGear(loadout);
+      const lp = ex.alloc(6); new Uint8Array(mem.buffer, lp, 6).set(encodeLoadout(loadout));
+      ex.sim_set_loadout(ptr, lp); ex.dealloc(lp, 6);
+    },
+    landing(tx, ty) {
+      ex.sim_landing(ptr, tx, ty, landPtr);
+      const out = new Float32Array(mem.buffer, landPtr, 2);
+      return [out[0], out[1]];
+    },
+    deadView() {
+      const n = ex.sim_dead_n(ptr);
+      return n ? new Int32Array(mem.buffer, ex.sim_dead_ptr(ptr), n) : null;
+    },
+    clearDead() { ex.sim_dead_clear(ptr); },
+    command(t, mask, order, mx = 0, my = 0) { ex.sim_command(ptr, t, mask, order, mx, my); },
+    step(dt) {
+      ex.sim_set_input(ptr, input.mx, input.my, input.aim, input.tx, input.ty, input.attack ? 1 : 0, input.block ? 1 : 0);
+      ex.sim_step(ptr, dt);
+    },
+    free() { if (!freed) { freed = true; ex.dealloc(landPtr, 8); ex.sim_free(ptr); } }
+  };
 }
 </script>
 
@@ -1328,6 +744,7 @@ const cam = { x: 0, y: 0, z: 1, tz: 2.4 };
 const keys = new Set(), mouse = { x: 0, y: 0, l: false, r: false };
 
 function newSim(blue, red, opts) {
+  if (sim) sim.free();
   sim = createSim(blue, red, opts); acc = 0; P.n = 0; result = null;
   allocBuffers();
   $("map").width = 200; $("map").height = Math.round(200 * sim.H / sim.W);
@@ -1549,7 +966,7 @@ function drawRoster() {
     for (let q = 0; q < R.nLive; q++) {
       const i = R.live[q]; if (R.team[i] !== t || (planKind < 0 || R.kind[i] === planKind) !== lit) continue;
       const [px, py] = at(R.x[i], R.y[i]);
-      if (R.kit[i].mounted) { g.save(); g.translate(px, py); g.rotate(R.ang[i]); g.fillRect(-size * 1.1, -size * 0.45, size * 2.2, size * 0.9); g.restore(); }
+      if (R.mounted[i]) { g.save(); g.translate(px, py); g.rotate(R.ang[i]); g.fillRect(-size * 1.1, -size * 0.45, size * 2.2, size * 0.9); g.restore(); }
       else g.fillRect(px - size / 2, py - size / 2, size, size);
     }
   }
@@ -1559,6 +976,7 @@ function drawRoster() {
     g.fillStyle = "#1d2730"; g.fillRect(px - b, py - b, 2 * b, 2 * b); g.fillStyle = "#fff"; g.fillText(d + 1, px, py + dpr);
   }
   if (R.hero >= 0) { const [px, py] = at(R.heroX, R.heroY); g.strokeStyle = "#1d2730"; g.lineWidth = 5 * dpr; g.beginPath(); g.arc(px, py, 6 * dpr, 0, 7); g.stroke(); g.strokeStyle = "#eda80d"; g.lineWidth = 3 * dpr; g.stroke(); }
+  if (!live) R.free();
 }
 addEventListener("resize", () => { rosterDirty = true; });
 
@@ -1578,11 +996,15 @@ for (const o of ORDERS) {
 
 // ---------- drawing ----------
 function takeDead() {
-  if (!sim.dead.length) return;
-  const n = sim.dead.length, a = new Float32Array(n * STRIDE);
-  sim.dead.forEach((i, k) => a.set([sim.x[i], sim.y[i], sim.ang[i] + 2 + (i % 7) * .3, CFG.radius, DEAD + 16 * sim.team[i] + sim.kit[i].spent, 0, 0, 0], k * STRIDE));
+  const dead = sim.deadView();
+  if (!dead || !dead.length) return;
+  const n = dead.length, a = new Float32Array(n * STRIDE);
+  for (let k = 0; k < n; k++) {
+    const i = dead[k];
+    a.set([sim.x[i], sim.y[i], sim.ang[i] + 2 + (i % 7) * .3, CFG.radius, DEAD + 16 * sim.team[i] + sim.kitSpent[i], 0, 0, 0], k * STRIDE);
+  }
   gl.bindBuffer(gl.ARRAY_BUFFER, deadBuf); gl.bufferSubData(gl.ARRAY_BUFFER, deadCount * STRIDE * 4, a);
-  deadCount += n; sim.dead.length = 0;
+  deadCount += n; sim.clearDead();
 }
 function draw(alpha) {
   const dpr = Math.min(devicePixelRatio || 1, 2), w = Math.round(innerWidth * dpr), h = Math.round(innerHeight * dpr);
@@ -1599,7 +1021,7 @@ function draw(alpha) {
     if (x < cam.x - hw || x > cam.x + hw || y < cam.y - hh || y > cam.y + hh) return;
     const hero = i === sim.hero;
     inst[o] = x; inst[o + 1] = y; inst[o + 2] = sim.ang[i]; inst[o + 3] = hero ? CFG.heroRadius : CFG.radius;
-    inst[o + 4] = sim.state[i] + 16 * sim.team[i] + (sim.ammo[i] ? sim.kit[i].code : sim.kit[i].spent);
+    inst[o + 4] = sim.state[i] + 16 * sim.team[i] + (sim.ammo[i] ? sim.kitCode[i] : sim.kitSpent[i]);
     inst[o + 5] = sim.dur[i] > 0 ? Math.max(0, Math.min(1, 1 - sim.timer[i] / sim.dur[i])) : 0;
     inst[o + 6] = Math.max(0, sim.hp[i] / sim.maxHp[i]);
     if (hero) inst[o + 6] = sim.heroRide - sim.ang[i]; // the horse's heading relative to the rider
@@ -1741,7 +1163,21 @@ if (!gl) {
 } else {
   canvas.addEventListener("webglcontextlost", e => e.preventDefault());
   canvas.addEventListener("webglcontextrestored", () => { initGL(); allocBuffers(); });
-  initGL(); startDemo(); requestAnimationFrame(frame);
+  initGL();
+  (async () => {
+    try {
+      const resp = await fetch("battlesim.wasm");
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} loading battlesim.wasm`);
+      wasm = WebAssembly.instantiateStreaming
+        ? (await WebAssembly.instantiateStreaming(resp, {})).instance
+        : (await WebAssembly.instantiate(await resp.arrayBuffer(), {})).instance;
+      startDemo();
+      requestAnimationFrame(frame);
+    } catch (err) {
+      $("blurb").textContent = `Could not load battlesim.wasm (${err.message}). Serve this folder over HTTP (for example: python3 -m http.server).`;
+      $("startBtn").disabled = true;
+    }
+  })();
 }
 </script>
 </body>
