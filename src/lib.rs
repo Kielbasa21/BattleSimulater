@@ -163,6 +163,12 @@ pub unsafe extern "C" fn sim_landing(ptr: *const Sim, tx: f32, ty: f32, out_ptr:
 #[no_mangle] pub unsafe extern "C" fn sim_hp_ptr(ptr: *const Sim) -> *const f32 { (*ptr).hp.as_ptr() }
 #[no_mangle] pub unsafe extern "C" fn sim_max_hp_ptr(ptr: *const Sim) -> *const f32 { (*ptr).max_hp.as_ptr() }
 #[no_mangle] pub unsafe extern "C" fn sim_stam_ptr(ptr: *const Sim) -> *const f32 { (*ptr).stam.as_ptr() }
+#[no_mangle] pub unsafe extern "C" fn sim_max_stam_ptr(ptr: *const Sim) -> *const f32 { (*ptr).max_stam.as_ptr() }
+#[no_mangle] pub unsafe extern "C" fn sim_tier_ptr(ptr: *const Sim) -> *const u8 { (*ptr).tier.as_ptr() }
+#[no_mangle] pub unsafe extern "C" fn sim_str_ptr(ptr: *const Sim) -> *const f32 { (*ptr).str_stat.as_ptr() }
+#[no_mangle] pub unsafe extern "C" fn sim_agi_ptr(ptr: *const Sim) -> *const f32 { (*ptr).agi_stat.as_ptr() }
+#[no_mangle] pub unsafe extern "C" fn sim_end_ptr(ptr: *const Sim) -> *const f32 { (*ptr).end_stat.as_ptr() }
+#[no_mangle] pub unsafe extern "C" fn sim_vit_ptr(ptr: *const Sim) -> *const f32 { (*ptr).vit_stat.as_ptr() }
 #[no_mangle] pub unsafe extern "C" fn sim_timer_ptr(ptr: *const Sim) -> *const f32 { (*ptr).timer.as_ptr() }
 #[no_mangle] pub unsafe extern "C" fn sim_dur_ptr(ptr: *const Sim) -> *const f32 { (*ptr).dur.as_ptr() }
 #[no_mangle] pub unsafe extern "C" fn sim_flash_ptr(ptr: *const Sim) -> *const f32 { (*ptr).flash.as_ptr() }
@@ -237,5 +243,45 @@ mod tests {
         assert_eq!(a.2, b.2);
         assert_eq!(a.3.to_bits(), b.3.to_bits());
         assert_eq!(a.4.to_bits(), b.4.to_bits());
+    }
+
+    #[test]
+    fn veteran_stats_are_1_5x_recruit() {
+        use crate::data::{compute_stats, TIER_PROFESSIONAL, TIER_RECRUIT, TIER_VETERAN};
+        for u in 0..ND {
+            let r = compute_stats(Some(u), TIER_RECRUIT);
+            let p = compute_stats(Some(u), TIER_PROFESSIONAL);
+            let v = compute_stats(Some(u), TIER_VETERAN);
+            assert!((p.strength / r.strength - 1.25).abs() < 1e-6);
+            assert!((v.strength / r.strength - 1.5).abs() < 1e-6);
+            assert!((v.agility / r.agility - 1.5).abs() < 1e-6);
+            assert!((v.endurance / r.endurance - 1.5).abs() < 1e-6);
+            assert!((v.vitality / r.vitality - 1.5).abs() < 1e-6);
+            assert!((v.dmg_mul() / r.dmg_mul() - 1.5).abs() < 1e-6);
+            assert!((v.atk_speed_mul() / r.atk_speed_mul() - 1.5).abs() < 1e-6);
+            assert!((v.stam_mul() / r.stam_mul() - 1.5).abs() < 1e-6);
+            assert!((v.hp_mul() / r.hp_mul() - 1.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn sim_assigns_all_three_tiers_and_scales_pools() {
+        let s = Sim::new(200, 200, SimOpts { seed: 7, hero: true, ..SimOpts::default() });
+        let mut seen = [0usize; 3];
+        for i in 0..s.n_total {
+            seen[s.tier[i] as usize] += 1;
+            let st = crate::data::compute_stats(
+                if i as i32 == s.hero { None } else { Some(s.kind[i] as usize) },
+                s.tier[i],
+            );
+            assert!((s.str_stat[i] - st.strength).abs() < 1e-6);
+            assert!((s.agi_stat[i] - st.agility).abs() < 1e-6);
+            assert!((s.end_stat[i] - st.endurance).abs() < 1e-6);
+            assert!((s.vit_stat[i] - st.vitality).abs() < 1e-6);
+            assert!((s.max_stam[i] - crate::data::CFG_STAMINA * st.stam_mul()).abs() < 1e-4);
+        }
+        assert!(seen[0] > 0 && seen[1] > 0 && seen[2] > 0, "expected all 3 tiers spawned: {:?}", seen);
+        let h = s.hero as usize;
+        assert_eq!(s.tier[h], crate::data::TIER_VETERAN);
     }
 }

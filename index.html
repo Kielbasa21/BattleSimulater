@@ -133,6 +133,7 @@ body:not(.playing) #hud { visibility: hidden; }
     <div class="meter"><i id="hp"></i></div>
     <span>Stamina</span>
     <div class="meter"><i id="st"></i></div>
+    <span id="heroStats" class="num" style="color:var(--muted);font-size:12px"></span>
     <span id="ammo" class="num" hidden></span>
   </div>
   <div id="cmd"><div id="divs"></div><div id="orders"></div></div>
@@ -403,6 +404,10 @@ function createSim(nBlue, nRed, opts = {}) {
       px: f32(ex.sim_px_ptr(ptr), N), py: f32(ex.sim_py_ptr(ptr), N),
       ang: f32(ex.sim_ang_ptr(ptr), N), hp: f32(ex.sim_hp_ptr(ptr), N),
       maxHp: f32(ex.sim_max_hp_ptr(ptr), N), stam: f32(ex.sim_stam_ptr(ptr), N),
+      maxStam: f32(ex.sim_max_stam_ptr(ptr), N),
+      tier: u8(ex.sim_tier_ptr(ptr), N),
+      str: f32(ex.sim_str_ptr(ptr), N), agi: f32(ex.sim_agi_ptr(ptr), N),
+      end: f32(ex.sim_end_ptr(ptr), N), vit: f32(ex.sim_vit_ptr(ptr), N),
       timer: f32(ex.sim_timer_ptr(ptr), N), dur: f32(ex.sim_dur_ptr(ptr), N),
       flash: f32(ex.sim_flash_ptr(ptr), N),
       team: u8(ex.sim_team_ptr(ptr), N), kind: u8(ex.sim_kind_ptr(ptr), N),
@@ -447,6 +452,9 @@ function createSim(nBlue, nRed, opts = {}) {
     get px() { return syncViews().px; }, get py() { return syncViews().py; },
     get ang() { return syncViews().ang; }, get hp() { return syncViews().hp; },
     get maxHp() { return syncViews().maxHp; }, get stam() { return syncViews().stam; },
+    get maxStam() { return syncViews().maxStam; }, get tier() { return syncViews().tier; },
+    get str() { return syncViews().str; }, get agi() { return syncViews().agi; },
+    get end() { return syncViews().end; }, get vit() { return syncViews().vit; },
     get timer() { return syncViews().timer; }, get dur() { return syncViews().dur; },
     get flash() { return syncViews().flash; },
     get team() { return syncViews().team; }, get kind() { return syncViews().kind; },
@@ -1071,10 +1079,12 @@ function updateHud(now) {
   $("barBlue").style.transform = `scaleX(${b / Math.max(1, b + r)})`;
   const h = sim.hero;
   $("hp").style.transform = `scaleX(${h < 0 ? 0 : Math.max(0, sim.hp[h] / sim.maxHp[h])})`;
-  $("st").style.transform = `scaleX(${h < 0 ? 0 : Math.max(0, sim.stam[h] / CFG.stamina)})`;
+  const ms = h < 0 ? CFG.stamina : sim.maxStam[h];
+  $("st").style.transform = `scaleX(${h < 0 ? 0 : Math.max(0, sim.stam[h] / ms)})`;
   const W = sim.gear.ranged;
   $("ammo").hidden = !W; if (W) $("ammo").textContent = `${h < 0 ? 0 : sim.ammo[h]} ${{ [ARROW]: "arrows", [JAVELIN]: "javelins", [BOLT]: "bolts", [HATCHET]: "axes" }[W.type]} left`;
-  $("st").classList.toggle("low", h >= 0 && sim.stam[h] < 25);
+  $("heroStats").textContent = h < 0 ? "" : `${["Recruit", "Professional", "Veteran"][sim.tier[h]]} · STR ${sim.str[h].toFixed(0)} AGI ${sim.agi[h].toFixed(0)} END ${sim.end[h].toFixed(0)} VIT ${sim.vit[h].toFixed(0)}`;
+  $("st").classList.toggle("low", h >= 0 && sim.stam[h] < ms * 0.25);
   $("kills").textContent = `${sim.heroKills} ${sim.heroKills === 1 ? "kill" : "kills"}`;
   divEls.forEach((d, k) => {
     const D = sim.divs[k];

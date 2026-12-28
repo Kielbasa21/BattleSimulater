@@ -272,6 +272,65 @@ pub const DEFAULT_LOADOUT: [u8; 6] = [0, 2, 2, 0, 0, 0]; // sword, round, mail, 
 
 pub const UNIT_HP: [f32; ND] = [100.0, 100.0, 90.0, 70.0, 100.0];
 
+// Unit experience tiers. Veteran is 1.5x better than Recruit across all stats.
+pub const TIER_RECRUIT: u8 = 0;
+pub const TIER_PROFESSIONAL: u8 = 1;
+pub const TIER_VETERAN: u8 = 2;
+pub const TIER_MULT: [f32; 3] = [1.0, 1.25, 1.5];
+
+/// Per-character stats: Strength (damage), Agility (attack speed), Endurance (stamina), Vitality (health).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stats {
+    pub strength: f32,
+    pub agility: f32,
+    pub endurance: f32,
+    pub vitality: f32,
+}
+
+impl Stats {
+    #[inline] pub fn dmg_mul(&self) -> f32 { self.strength / 10.0 }
+    #[inline] pub fn atk_speed_mul(&self) -> f32 { self.agility / 10.0 }
+    #[inline] pub fn stam_mul(&self) -> f32 { self.endurance / 10.0 }
+    #[inline] pub fn hp_mul(&self) -> f32 { self.vitality / 10.0 }
+}
+
+/// Recruit-tier baseline stats per unit: [Men-at-arms, Spearmen, Skirmishers, Archers, Cavalry].
+pub const UNIT_BASE_STATS: [Stats; ND] = [
+    Stats { strength: 10.0, agility: 10.0, endurance: 10.0, vitality: 10.0 }, // Men-at-arms
+    Stats { strength: 10.0, agility: 9.0,  endurance: 11.0, vitality: 10.0 }, // Spearmen
+    Stats { strength: 9.0,  agility: 12.0, endurance: 11.0, vitality: 8.0 },  // Skirmishers
+    Stats { strength: 8.0,  agility: 12.0, endurance: 9.0,  vitality: 8.0 },  // Archers
+    Stats { strength: 12.0, agility: 10.0, endurance: 11.0, vitality: 11.0 }, // Cavalry
+];
+
+/// Baseline stats for the player hero (scaled to Veteran tier in `compute_stats`).
+pub const HERO_BASE_STATS: Stats = Stats { strength: 10.0, agility: 10.0, endurance: 10.0, vitality: 10.0 };
+
+/// Deterministic tier assignment for soldier number `n` of a unit (40% Recruit, 40% Professional, 20% Veteran).
+pub fn pick_tier(unit: usize, n: u32) -> u8 {
+    const POOL: [u8; 5] = [TIER_RECRUIT, TIER_RECRUIT, TIER_PROFESSIONAL, TIER_PROFESSIONAL, TIER_VETERAN];
+    let mut h = n.wrapping_add(1).wrapping_mul(0x9E37_79B1)
+        ^ ((unit as u32).wrapping_add(7)).wrapping_mul(0x85EB_CA6B);
+    h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
+    h = h ^ (h >> 13);
+    POOL[(h as usize) % POOL.len()]
+}
+
+/// Compute scaled character stats for a unit (`None` for the player hero) and tier.
+pub fn compute_stats(unit: Option<usize>, tier: u8) -> Stats {
+    let base = match unit {
+        Some(u) => UNIT_BASE_STATS[u.min(ND - 1)],
+        None => HERO_BASE_STATS,
+    };
+    let mult = TIER_MULT[(tier as usize).min(2)];
+    Stats {
+        strength: base.strength * mult,
+        agility: base.agility * mult,
+        endurance: base.endurance * mult,
+        vitality: base.vitality * mult,
+    }
+}
+
 pub fn unit_pool(unit: usize, slot: usize) -> &'static [u8] {
     match (unit, slot) {
         // 0: Men-at-arms

@@ -101,6 +101,12 @@ pub struct Sim {
     pub hp: Vec<f32>,
     pub max_hp: Vec<f32>,
     pub stam: Vec<f32>,
+    pub max_stam: Vec<f32>,
+    pub tier: Vec<u8>,
+    pub str_stat: Vec<f32>,
+    pub agi_stat: Vec<f32>,
+    pub end_stat: Vec<f32>,
+    pub vit_stat: Vec<f32>,
     pub timer: Vec<f32>,
     pub dur: Vec<f32>,
     pub cd: Vec<f32>,
@@ -156,6 +162,7 @@ pub struct Sim {
     pub m_type: Vec<u8>,
     pub m_team: Vec<u8>,
     pub m_own: Vec<u8>,
+    pub m_power: Vec<f32>,
 
     // Spatial grids
     gw: usize,
@@ -318,6 +325,12 @@ impl Sim {
             hp: vec![0.0; n_total],
             max_hp: vec![0.0; n_total],
             stam: vec![0.0; n_total],
+            max_stam: vec![CFG_STAMINA; n_total],
+            tier: vec![0; n_total],
+            str_stat: vec![10.0; n_total],
+            agi_stat: vec![10.0; n_total],
+            end_stat: vec![10.0; n_total],
+            vit_stat: vec![10.0; n_total],
             timer: vec![0.0; n_total],
             dur: vec![0.0; n_total],
             cd: vec![0.0; n_total],
@@ -368,6 +381,7 @@ impl Sim {
             m_type: vec![0; m_cap],
             m_team: vec![0; m_cap],
             m_own: vec![0; m_cap],
+            m_power: vec![1.0; m_cap],
             gw,
             gh,
             cell_start: vec![0; gw * gh + 1],
@@ -448,17 +462,27 @@ impl Sim {
             let pick = pick_kit(k as usize, &opts.kits[t][k as usize], seq);
             let kidx = sim.get_or_add_gear(pick, k);
             let g = sim.armoury[kidx];
+            let tier = pick_tier(k as usize, seq);
+            let st = compute_stats(Some(k as usize), tier);
+            sim.tier[i] = tier;
+            sim.str_stat[i] = st.strength;
+            sim.agi_stat[i] = st.agility;
+            sim.end_stat[i] = st.endurance;
+            sim.vit_stat[i] = st.vitality;
             sim.kit_idx[i] = kidx;
             sim.kit_code[i] = g.code;
             sim.kit_spent[i] = g.spent;
             sim.mounted[i] = if g.mounted { 1 } else { 0 };
-            sim.hp[i] = g.hp;
-            sim.max_hp[i] = g.hp;
+            let scaled_hp = g.hp * st.hp_mul();
+            let scaled_stam = CFG_STAMINA * st.stam_mul();
+            sim.hp[i] = scaled_hp;
+            sim.max_hp[i] = scaled_hp;
             sim.rad[i] = g.rad;
             sim.half[i] = g.half;
             sim.mass[i] = g.mass;
             sim.ammo[i] = g.ranged.map(|r| r.ammo).unwrap_or(0);
-            sim.stam[i] = CFG_STAMINA;
+            sim.stam[i] = scaled_stam;
+            sim.max_stam[i] = scaled_stam;
             sim.alive[i] = 1;
             sim.live[sim.n_live] = i as i32;
             sim.n_live += 1;
@@ -599,10 +623,19 @@ impl Sim {
         self.kit_code[i] = g.code;
         self.kit_spent[i] = g.spent;
         self.mounted[i] = if g.mounted { 1 } else { 0 };
+        let st = compute_stats(None, TIER_VETERAN);
+        self.tier[i] = TIER_VETERAN;
+        self.str_stat[i] = st.strength;
+        self.agi_stat[i] = st.agility;
+        self.end_stat[i] = st.endurance;
+        self.vit_stat[i] = st.vitality;
         self.hero = i as i32;
-        self.hp[i] = g.hp;
-        self.max_hp[i] = g.hp;
-        self.stam[i] = CFG_STAMINA;
+        let scaled_hp = g.hp * st.hp_mul();
+        let scaled_stam = CFG_STAMINA * st.stam_mul();
+        self.hp[i] = scaled_hp;
+        self.max_hp[i] = scaled_hp;
+        self.stam[i] = scaled_stam;
+        self.max_stam[i] = scaled_stam;
         self.target[i] = -1;
         self.set_state(i, IDLE, 0.0);
         self.ammo[i] = g.ranged.map(|r| r.ammo).unwrap_or(0);
@@ -1062,7 +1095,8 @@ impl Sim {
     fn begin_attack(&mut self, i: usize) {
         let hero = i as i32 == self.hero;
         let k = self.gear_of(i).melee;
-        self.set_state(i, WINDUP, k.windup);
+        let spd = self.agi_stat[i] / 10.0;
+        self.set_state(i, WINDUP, k.windup / spd);
         self.stam[i] -= k.cost;
         let j = if hero { self.find_target(i, CFG_SIGHT) } else { self.target[i] };
         if j < 0 || j == self.hero { return; }
@@ -1210,16 +1244,17 @@ impl Sim {
         let mut dmg: f32;
         let pierce: f32;
         if let Some(s) = shot {
-            let pwr = if a == -2 { self.gear.ranged.map(|r| r.power).unwrap_or(1.0) } else { 1.0 };
-            dmg = (s.dmg + self.rnd() * s.vary) * pwr;
+            dmg = (s.dmg + self.rnd() * s.vary) * power;
             pierce = s.pierce;
         } else if mtype == IMPACT {
-            dmg = power * self.gear_of(a as usize).impact * if hero_v { 0.67 } else { 1.0 };
+            let str_mul = self.str_stat[a as usize] / 10.0;
+            dmg = power * self.gear_of(a as usize).impact * str_mul * if hero_v { 0.67 } else { 1.0 };
             pierce = 0.0;
         } else {
             let w = self.gear_of(a as usize).melee;
             let ah = if w.anti_horse > 0.0 && vg.mounted { w.anti_horse } else { 1.0 };
-            dmg = (w.dmg + self.rnd() * w.vary) * ah;
+            let str_mul = self.str_stat[a as usize] / 10.0;
+            dmg = (w.dmg + self.rnd() * w.vary) * ah * str_mul;
             pierce = w.pierce;
         }
         let taken = if shot.is_some() { vg.vs_missile } else { vg.vs_melee };
@@ -1318,6 +1353,7 @@ impl Sim {
         self.m_type[k] = rg.mtype;
         self.m_team[k] = self.team[i];
         self.m_own[k] = 0;
+        self.m_power[k] = self.str_stat[i] / 10.0;
         self.ammo[i] = self.ammo[i].saturating_sub(1);
     }
 
@@ -1347,6 +1383,7 @@ impl Sim {
         self.m_type[k] = rg.mtype;
         self.m_team[k] = self.team[i];
         self.m_own[k] = 1;
+        self.m_power[k] = rg.power * (self.str_stat[i] / 10.0);
         self.ammo[i] -= 1;
     }
 
@@ -1397,7 +1434,7 @@ impl Sim {
                 if l == 0.0 { l = 1.0; }
                 let mtype = self.m_type[k];
                 let att = if own { -2 } else { -1 };
-                self.hit(att, best as usize, self.m_vx[k] / l, self.m_vy[k] / l, mtype, 1.0);
+                self.hit(att, best as usize, self.m_vx[k] / l, self.m_vy[k] / l, mtype, self.m_power[k]);
             }
             self.m_n -= 1;
             let e = self.m_n;
@@ -1410,6 +1447,7 @@ impl Sim {
             self.m_type[k] = self.m_type[e];
             self.m_team[k] = self.m_team[e];
             self.m_own[k] = self.m_own[e];
+            self.m_power[k] = self.m_power[e];
         }
     }
 
@@ -1431,12 +1469,14 @@ impl Sim {
             self.flash[i] = 0.0f32.min(self.flash[i] + dt * 6.0);
         }
         if self.cd[i] > 0.0 { self.cd[i] -= dt; }
+        let end_mul = self.end_stat[i] / 10.0;
+        let agi_mul = self.agi_stat[i] / 10.0;
         if s == IDLE || s == BLOCK {
             let rate = if s == BLOCK { CFG_BLOCK_REGEN } else { CFG_REGEN };
             let hm = if hero { 1.7 } else { 1.0 };
-            self.stam[i] = CFG_STAMINA.min(self.stam[i] + dt * rate * hm * g.regen);
+            self.stam[i] = self.max_stam[i].min(self.stam[i] + dt * rate * hm * g.regen * end_mul);
         } else if hero && s != STAGGER {
-            self.stam[i] = CFG_STAMINA.min(self.stam[i] + dt * 12.0 * self.gear.regen);
+            self.stam[i] = self.max_stam[i].min(self.stam[i] + dt * 12.0 * self.gear.regen * end_mul);
         }
         if s == IDLE { return 1.0; }
         self.timer[i] -= dt;
@@ -1454,7 +1494,7 @@ impl Sim {
         }
         if s == STRIKE {
             if self.timer[i] <= 0.0 {
-                let rec = g.melee.recover + self.cd[i].max(0.0);
+                let rec = (g.melee.recover + self.cd[i].max(0.0)) / agi_mul;
                 self.set_state(i, RECOVER, rec);
             }
             return if cav { 1.0 } else if hero { 0.7 } else { 0.3 };
@@ -1462,7 +1502,7 @@ impl Sim {
         if s == RECOVER {
             if self.timer[i] <= 0.0 {
                 self.set_state(i, IDLE, 0.0);
-                self.cd[i] = if hero { 0.0 } else { 0.15 + self.rnd() * 0.65 };
+                self.cd[i] = if hero { 0.0 } else { (0.15 + self.rnd() * 0.65) / agi_mul };
             }
             return if cav { 1.0 } else if hero { 0.8 } else { 0.5 };
         }
@@ -1472,14 +1512,14 @@ impl Sim {
                 if self.timer[i] <= 0.0 {
                     self.launch_hero(i);
                     self.set_state(i, IDLE, 0.0);
-                    self.cd[i] = rg.rest;
+                    self.cd[i] = rg.rest / agi_mul;
                 }
                 return if cav { 1.0 } else { 0.55 };
             }
             if self.timer[i] <= 0.0 {
                 self.launch(i);
                 self.set_state(i, IDLE, 0.0);
-                self.cd[i] = rg.rest + self.rnd() * rg.vary;
+                self.cd[i] = (rg.rest + self.rnd() * rg.vary) / agi_mul;
             }
             return if rg.long { 0.1 } else { 0.4 };
         }
@@ -1523,7 +1563,7 @@ impl Sim {
             }
             if shoot {
                 if self.cd[i] <= 0.0 {
-                    self.set_state(i, SHOOT, g.ranged.unwrap().draw);
+                    self.set_state(i, SHOOT, g.ranged.unwrap().draw / (self.agi_stat[i] / 10.0));
                 }
             } else if self.stam[i] >= g.melee.cost {
                 self.begin_attack(i);
@@ -1685,7 +1725,7 @@ impl Sim {
             };
             if a >= 0 {
                 self.aim[i] = a;
-                self.set_state(i, SHOOT, rg.unwrap().draw);
+                self.set_state(i, SHOOT, rg.unwrap().draw / (self.agi_stat[i] / 10.0));
             }
         }
 
